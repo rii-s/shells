@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Generative Shell</title>
+        <style>
+            body { margin: 0; overflow: hidden; }
+            #sliders { position: absolute; top: 10px; left: 10px; display: flex; flex-direction: column; color: white; font: 12px sans-serif; }
+            #sliders label { display: flex; align-items: center; gap: 6px; }
+            #sliders span { width: 50px; }
+            #sliders input[type="number"] { width: 50px; }
+            #presets { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 4px; }
+        </style>
+    </head>
+    <body>
+        <div id="sliders"></div>
+        <div id="presets"></div>
+
+        <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+            }
+        }
+        </script>
+        <script type="module">
+            import * as THREE from 'three';
+            import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+            // ALL ANGLES ARE IN RADIANS.
+            // Degrees are only used for readable starting values and slider ranges,
+            // and are converted once with deg().
+            const { sin, cos, tan, exp, sqrt, floor, round, PI } = Math;
+            const deg = THREE.MathUtils.degToRad;
+
+            let radius = 90;      // "A" in the formulas
+            let Alpha = deg(84);  // higher = tighter growth per turn
+            let Beta = deg(10);   // cone angle: smaller = taller, narrower spire
+
+            // cross-section parameters
+            let D = 1;            // 1 or -1, coiling direction
+            let phi = deg(30);    // rotate cross section about x (30° = flat edge on top)
+            let mu = deg(0);      // rotate cross section about y
+            let Omega = deg(0);   // rotate cross section about z
+
+            // ellipse param
+            let ea = 45;
+            let eb = 35;
+
+            // bump param
+            let N = 8;            // num bumps along complete revolution theta
+            let W1 = deg(360);     // width of bump along cross section (angle)
+            let W2 = deg(20);     // width of bump along helico-spiral (angle)
+            let L = 10;           // height of bump
+            let P = deg(30);      // position of bump along cross section (angle)
+
+            // triangle param
+            let triSize = 45;  // distance from triangle center to each corner (before growth)
+            let tu = 1.0;      // stretch of the triangle in the horizontal (radial) direction
+            let tv = 1.0;      // stretch of the triangle in the vertical direction
+
+            // SLIDERS (angle sliders are in degrees; buildShell converts them)
+
+            // a labelled slider with a number box next to it; the two stay in sync.
+            // returns the number box, so typed values outside the slider range still work.
+            function createSlider(name, min, max, value) {
+                const row = document.createElement('label');
+                const text = document.createElement('span');
+                text.textContent = name;
+
+                const slider = document.createElement('input');
+                slider.type = 'range';
+                slider.min = min;
+                slider.max = max;
+                slider.step = name == 'N' ? 1 : 'any'; // allow decimals like 88.9 instead of rounding to whole numbers
+                slider.value = value;
+
+                const box = document.createElement('input');
+                box.type = 'number';
+                box.step = 'any';
+                box.value = value;
+
+                slider.addEventListener('input', () => { box.value = slider.value; buildShell(); });
+                // a slider can't go past its min/max, so widen its range to fit any value typed or set
+                function syncSlider(v) {
+                    if (v < Number(slider.min)) slider.min = v;
+                    if (v > Number(slider.max)) slider.max = v;
+                    slider.value = v;
+                }
+
+                box.addEventListener('input', () => {
+                    if (box.value === '') return; // still typing
+                    syncSlider(Number(box.value));
+                    buildShell();
+                });
+
+                // lets presets set both the box and the slider without rebuilding each time
+                box.setValue = (v) => { box.value = v; syncSlider(v); };
+
+                row.append(text, slider, box);
+                document.getElementById('sliders').appendChild(row);
+                return box;
+            }
+
+            const radius_slid = createSlider('radius', 0, 200, 90);
+            const Alpha_slid  = createSlider('Alpha*', 1, 90, 84);     // degrees (must stay above 0)
+            const Beta_slid   = createSlider('Beta*', -90, 90, 10);     // degrees
+            const phi_slid    = createSlider('phi*', -180, 180, 30);     // degrees
+            const mu_slid     = createSlider('mu*', -180, 180, 0);       // degrees
+            const Omega_slid  = createSlider('Omega*', -180, 180, 0);    // degrees
+            const ea_slid     = createSlider('ea', 0, 100, 45);
+            const eb_slid     = createSlider('eb', 0, 100, 35);
+            const N_slid      = createSlider('N', 0, 60, 8);
+            const W1_slid     = createSlider('W1*', 0, 360, 360);     // degrees
+            const W2_slid     = createSlider('W2*', 0, 90, 20);       // degrees
+            const L_slid      = createSlider('L', -50, 50, 10);
+            const P_slid      = createSlider('P*', -180, 180, 30);       // degrees
+
+            // SCENE
+            const renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const scene = new THREE.Scene();
+            // scene.background = new THREE.Color(0x646464);
+
+            const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 1, 1000);
+            camera.position.set(0, 0, 700);
+
+            const controls = new OrbitControls(camera, renderer.domElement);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+            // attach the light to the camera so it moves with the view
+            // (the camera must be in the scene for its children to render)
+            const light = new THREE.DirectionalLight(0xffffff, 1.5);
+            light.position.set(0, 7, 3);       // relative to the camera
+            light.target.position.set(0, 0, -1); // pointing where the camera looks
+            camera.add(light);
+            camera.add(light.target);
+            scene.add(camera);
+
+            const shell = new THREE.Mesh(
+                new THREE.BufferGeometry(),
+                new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+            );
+            // stand the shell upright, apex pointing up.
+            // scale.y = -1 keeps the same coiling direction as the p5 sketch (p5's y axis points down).
+            shell.rotation.x = -PI / 2;
+            shell.rotation.y = -PI / 9;
+            shell.position.y += 50;
+            shell.scale.y = -1;
+            scene.add(shell);
+
+            // MATH FUNC
+
+            function growth(theta) {
+                return exp(theta / tan(Alpha)); // e^(theta cot Alpha)
+            }
+
+            function spiral(theta) {
+                return radius * growth(theta);
+            }
+
+            // polar radius of an ellipse at angle s
+            function re(s) {
+                return (ea * eb) / sqrt((eb * cos(s)) ** 2 + (ea * sin(s)) ** 2);
+            }
+
+            // bump height at cross-section angle s and spiral angle t
+            function rn(s, t) {
+                if (L === 0) return 0; // no bumps (also avoids 0/0 when W1 or W2 is 0)
+                // distance from s to P the short way around the loop (−π … π)
+                const ds = Math.atan2(sin(s - P), cos(s - P));
+                return L * exp(-((2 * ds / W1) ** 2 + (2 * l(t) / W2) ** 2));
+            }
+
+            // distance from t to the nearest bump, in [−π/N, π/N).
+            // + 0.5 shifts bumps by half a spacing so the opening (t = 2π) falls between two bumps
+            function l(t) {
+                const tmp = (N * t) / (2 * PI) + 0.5;
+                return ((2 * PI) / N) * (tmp - round(tmp));
+            }
+
+            // HELPER FUNC
+
+            // one continuous surface: each ellipse (ring) is computed once and shared
+            // by the strips on both sides of it, so shading is smooth along the spiral too
+            function drawEllipses(initTheta, theta, stepT, stepS, positions, indices) {
+                // count steps with integers so floating-point error can't add or drop a ring
+                const ringCount = Math.round((theta - initTheta) / stepT);
+                const sCount = Math.round((2 * PI) / stepS);
+                const ringSize = sCount + 1; // points per ring (s = 0 and s = 2π both included)
+
+                for (let i = 0; i <= ringCount; i++) {
+                    // measured back from the opening, so rings stay lined up with the bumps there
+                    const t = theta - (ringCount - i) * stepT;
+                    for (let j = 0; j <= sCount; j++) {
+                        positions.push(...ellipsePoint(t, j * stepS));
+                    }
+                }
+
+                // connect each ring to the next with two triangles per column
+                for (let i = 0; i < ringCount; i++) {
+                    for (let j = 0; j < sCount; j++) {
+                        const a = i * ringSize + j; // this ring, this column
+                        const b = a + ringSize;     // next ring, same column
+                        indices.push(a, b, a + 1, a + 1, b, b + 1);
+                    }
+                }
+            }
+
+            function ellipsePoint(t, s) {
+                const g = growth(t);
+                const r = re(s) + rn(s, t);
+
+                const x = D * (radius * sin(Beta) * cos(t)
+                    + cos(s + phi) * cos(t + Omega) * r
+                    - sin(mu) * sin(s + phi) * sin(t + Omega) * r) * g;
+                const y = (radius * sin(Beta) * sin(t)
+                    + cos(s + phi) * sin(t + Omega) * r
+                    + sin(mu) * sin(s + phi) * cos(t + Omega) * r) * g;
+                const z = (-radius * cos(Beta)
+                    + cos(mu) * sin(s + phi) * r) * g;
+
+                return [x, y, z];
+            }
+
+            // a triangle is just 3 corners, 120° (2π/3) apart
+            function drawTriangles(initTheta, theta, stepT, positions, indices) {
+                const triCount = Math.round((theta - initTheta) / stepT);
+
+                for (let i = 0; i < triCount; i++) {
+                    const t = initTheta + i * stepT;
+                    const start = positions.length / 3;
+                    for (let j = 0; j < 3; j++) {
+                        positions.push(...trianglePoint(t, j * (2 * PI) / 3));
+                    }
+                    indices.push(start, start + 1, start + 2);
+                }
+            }
+
+            function trianglePoint(t, s) {
+                const g = growth(t);
+                const r = triSize;
+
+                const u = cos(s + phi) * r * tu; // horizontal (radial) offset in the cross-section
+                const v = sin(s + phi) * r * tv; // vertical offset in the cross-section
+
+                const x = D * (radius * sin(Beta) * cos(t)
+                    + u * cos(t + Omega)
+                    - sin(mu) * v * sin(t + Omega)) * g;
+                const y = (radius * sin(Beta) * sin(t)
+                    + u * sin(t + Omega)
+                    + sin(mu) * v * cos(t + Omega)) * g;
+                const z = (-radius * cos(Beta) + cos(mu) * v) * g;
+
+                return [x, y, z];
+            }
+
+            // BUILD (runs on load and whenever a slider moves)
+
+            function buildShell() {
+                radius = Number(radius_slid.value);
+                Alpha = deg(Number(Alpha_slid.value));
+                Beta = deg(Number(Beta_slid.value));
+                phi = deg(Number(phi_slid.value));
+                mu = deg(Number(mu_slid.value));
+                Omega = deg(Number(Omega_slid.value));
+                ea = Number(ea_slid.value);
+                eb = Number(eb_slid.value);
+                N = Number(N_slid.value);
+                W1 = deg(Number(W1_slid.value));
+                W2 = deg(Number(W2_slid.value));
+                L = Number(L_slid.value);
+                P = deg(Number(P_slid.value));
+
+                // draw back toward the apex until the shell is 1/100 of its size at the opening.
+                // slow-growing shells (Alpha near 90°) get many turns, fast-growing ones only a few.
+                // raise 100 for longer, sharper tips; lower it for stubbier shells and faster rebuilds.
+                // capped at 50 turns: with Alpha near 90° the shell barely grows, so this would be endless
+                const span = Math.min(tan(Alpha) * Math.log(100), 50 * 2 * PI);
+                if (!(span > 0)) return; // Alpha ≤ 0 has no valid shell; keep the last one
+                const theta = Math.min(2 * PI, span);
+                const initTheta = theta - span;
+
+                const positions = [];
+                const indices = [];
+                // with bumps: an even number of rings per bump spacing (about 2–4.5° apart),
+                // so rings land exactly on every bump peak and midpoint
+                let stepT = deg(5);
+                if (L !== 0 && N > 0) {
+                    const spacing = 2 * PI / N;
+                    stepT = spacing / (2 * Math.ceil(spacing / deg(9)));
+                }
+                stepT = Math.min(stepT, span / 200);  // at least 200 rings
+                stepT = Math.max(stepT, span / 3000); // at most 3000 rings, so huge values can't freeze the page
+                drawEllipses(initTheta, theta, stepT, deg(5), positions, indices);
+                // drawTriangles(initTheta, theta, deg(20), positions, indices); // one triangle every 20°
+
+                const geometry = new THREE.BufferGeometry();
+                geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+                geometry.setIndex(indices);
+                geometry.computeVertexNormals();
+
+                shell.geometry.dispose();
+                shell.geometry = geometry;
+            }
+
+            buildShell();
+
+            // PRESETS
+
+            function param_set(radius, Alpha, Beta, phi, mu, Omega, ea, eb, N, W1, W2, L, P) {
+                return { radius, Alpha, Beta, phi, mu, Omega, ea, eb, N, W1, W2, L, P };
+            }
+
+            const PRESETS = {
+                //                             radius, Alpha, Beta, phi, mu, Omega, ea, eb, N, W1, W2, L, P
+                'Default':                { radius: 90, Alpha: 84, Beta: 10, phi: 30, mu: 0, Omega: 0, ea: 45, eb: 35, N: 8, W1: 360, W2: 20, L: 10, P: 30 },
+                'Ear shell (Natica)':     param_set(25, 83, 42, 70, 10, 30, 12, 20, 0, 0, 0, 0, 0),
+                'Horse conch':            param_set(50, 84, -19, 45, 1, -2, 40, 14, 8, 6, 27, 8, 0),
+                'Turritella':             param_set(22.2, 88.9, 4, 55, 1, -2, 1.3, 1.5, 0, 0, 0, 0, 0),
+                'Auger':                  param_set(14, 88, 2, 2, 12, 1, 2, 3, 0, 1, 0, 1, 1),
+                'Commercial top':         param_set(73, 88, 15, -24, 5, 1, 20, 10, 0, 0.5, 0, 0, 0),
+                'Glory-of-the-sea cone':  param_set(7, 87, 7, 78, 0, 0, 4.3, 1, 0, 0, 0, 0, 0),
+                'Precious wentletrap':    param_set(80, 85, 10, -45, 5, 1, 20, 20, 8, 180, 0.4, 9.4, 40),
+                'Olive':                  param_set(7, 88, 12, 78, 0, 0, 6, 1.5, 0, 0, 0, 0, 0),
+                'Whelk':                  param_set(95, 86, 11, -22, 0, 24, 20, 35, 0, 0, 0, 0, 0),
+                'Giant tun':              param_set(46, 82, 2, -56, 1, 10, 38, 45, 0, 0, 0, 0, 0),
+                'Ostrich foot':           param_set(5, 86.9, 13, 40, 0, 30, 1.8, 1.6, 26, 5, 5, 0.5, -15),
+                'Common limpet':          param_set(450, 2, 90, 0, 0, -50, 600, 600, 0, 0, 0, 0, 0),
+                'Planorbis':              param_set(50, 84, 85, 20, 1, 5, 25, 45, 0, 0, 0, 0, 0),
+                'Dog cockle (bivalve)':   param_set(10500, 37, 90, 0, 1, 1, 10000, 10500, 0, 0, 0, 0, 0),
+                'Nautilus':               param_set(2, 80, 90, 0, 0, 0, 2, 1.5, 0, 0, 0, 0, 0),
+                'Argonaut':               param_set(2, 80, 90, 0, 0, 0, 2, 1.5, 28, 177, 19, 2, 5),
+                'Ammonite':               param_set(2.5, 83, 90, 1, 1, 1, 1, 0.9, 0, 0, 0, 0, 0),
+                'Tusk shell':             param_set(10000, 17, 80, -30, 1, -20, 900, 700, 0, 0, 0, 0, 0),
+            };
+
+            const inputs = {
+                radius: radius_slid, Alpha: Alpha_slid, Beta: Beta_slid, phi: phi_slid, mu: mu_slid,
+                Omega: Omega_slid, ea: ea_slid, eb: eb_slid, N: N_slid, W1: W1_slid, W2: W2_slid,
+                L: L_slid, P: P_slid,
+            };
+
+            function applyPreset(preset) {
+                for (const key in inputs) inputs[key].setValue(preset[key]);
+                buildShell();
+                fitCamera();
+            }
+
+            // move the camera (keeping its viewing direction) so the whole shell fits on screen
+            // a sphere around the whole shell, in world space
+            function shellSphere() {
+                shell.updateMatrixWorld();
+                shell.geometry.computeBoundingSphere();
+                return shell.geometry.boundingSphere.clone().applyMatrix4(shell.matrixWorld);
+            }
+
+            // how far the starting camera is from the starting shell, relative to the shell's size.
+            // presets reuse this so every shell is framed like the one you see on load.
+            const startDistRatio = camera.position.distanceTo(controls.target) / shellSphere().radius;
+
+            function fitCamera() {
+                const sphere = shellSphere();
+                const dist = sphere.radius * startDistRatio;
+                const dir = camera.position.clone().sub(controls.target).normalize();
+
+                controls.target.copy(sphere.center);
+                camera.position.copy(sphere.center).addScaledVector(dir, dist);
+                camera.near = dist / 100;
+                camera.far = dist * 10;
+                camera.updateProjectionMatrix();
+                controls.update();
+            }
+
+            for (const name in PRESETS) {
+                const button = document.createElement('button');
+                button.textContent = name;
+                button.addEventListener('click', () => applyPreset(PRESETS[name]));
+                document.getElementById('presets').appendChild(button);
+            }
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            renderer.setAnimationLoop(() => {
+                renderer.render(scene, camera);
+            });
+        </script>
+    </body>
+</html>

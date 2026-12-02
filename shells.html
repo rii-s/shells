@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shell Pilot</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #111; font-family: system-ui, sans-serif; color: #eee; }
+  #ui { position: absolute; top: 12px; left: 12px; width: 240px; background: rgba(0,0,0,.6); padding: 12px; border-radius: 8px; font-size: 12px; }
+  #ui label { display: flex; justify-content: space-between; margin-top: 6px; }
+  #ui input[type=range] { width: 100%; }
+  #ui button { margin: 2px 2px 0 0; font-size: 12px; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="ui">
+  <div id="sliders"></div>
+  <div style="margin-top:10px">
+    <button data-preset="gastropod">Gastropod</button>
+    <button data-preset="ammonite">Ammonite</button>
+    <button data-preset="nautilus">Nautilus</button>
+    <button data-preset="bivalve">Bivalve</button>
+    <button data-preset="cone">Cone/horn</button>
+    <button id="random">Random</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ---------------------------------------------------------------------------
+// TEN PARAMETERS, all normalised to 0–1 so they can later be driven by audio.
+// ---------------------------------------------------------------------------
+const PARAMS = {
+  turns:       0.6,  // how many times the shell coils (low = bivalve, high = tall spire)
+  expansion:   0.2,  // how fast the tube widens per turn
+  translation: 0.5,  // how far the coil slides down its axis (0 = flat spiral like an ammonite)
+  umbilicus:   0.0,  // gap between the tube and the central axis
+  aperture:    0.5,  // shape of the opening: flat ↔ round ↔ tall
+  ribCount:    0.3,  // number of ridges running across the tube
+  ribDepth:    0.3,  // how pronounced those ridges are
+  cords:       0.2,  // fine lines running along the tube
+  hue:         0.08, // base colour
+  pattern:     0.4   // colour banding along the growth direction
+};
+
+const PRESETS = {
+  gastropod: { turns: .75, expansion: .15, translation: .55, umbilicus: 0,   aperture: .55, ribCount: .4, ribDepth: .25, cords: .2, hue: .08, pattern: .5 },
+  ammonite:  { turns: .55, expansion: .12, translation: 0,   umbilicus: .25, aperture: .6,  ribCount: .7, ribDepth: .5,  cords: 0,  hue: .1,  pattern: 0  },
+  nautilus:  { turns: .4,  expansion: .35, translation: 0,   umbilicus: 0,   aperture: .7,  ribCount: 0,  ribDepth: 0,   cords: 0,  hue: .05, pattern: .45 },
+  bivalve:   { turns: .03, expansion: 1,   translation: .1,  umbilicus: 0,   aperture: .2,  ribCount: 0,  ribDepth: 0,   cords: .5, hue: .95, pattern: .3 },
+  cone:      { turns: .02, expansion: .6,  translation: .8,  umbilicus: .1,  aperture: .5,  ribCount: .5, ribDepth: .2,  cords: 0,  hue: .55, pattern: .6 }
+};
+
+// Map 0–1 parameters to the actual numbers used by the shell equation.
+function mapParams(p) {
+  const lerp = (a, b, t) => a + (b - a) * t;
+  return {
+    turns:     lerp(0.4, 8, p.turns ** 1.5),
+    W:         Math.exp(lerp(Math.log(1.2), Math.log(1000), p.expansion ** 2)), // growth factor per turn
+    T:         p.translation * 6,
+    D:         p.umbilicus * 1.5,
+    elong:     lerp(0.4, 2, p.aperture),
+    ribs:      Math.round(p.ribCount * 40),            // ribs per turn
+    ribDepth:  p.ribDepth * 0.35,
+    cordCount: Math.round(6 + p.cords * 30),
+    cordDepth: p.cords * 0.08,
+    hue:       p.hue,
+    stripes:   p.pattern * 20
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Shell geometry: a circle/ellipse that grows exponentially while it spirals
+// around an axis (Raup's classic shell-coiling model).
+// ---------------------------------------------------------------------------
+function buildShell(p) {
+  const m = mapParams(p);
+  const thetaMax = m.turns * Math.PI * 2;
+  const nT = Math.min(2400, Math.ceil(m.turns * 300));   // steps along the spiral
+  const nS = 64;                                        // steps around the tube
+  const pos = [], col = [], idx = [];
+  const c = new THREE.Color();
+
+  for (let i = 0; i <= nT; i++) {
+    const th = (i / nT) * thetaMax;
+    const R = Math.pow(m.W, (th - thetaMax) / (2 * Math.PI)); // size of tube here (1 at the opening)
+    const rib = m.ribDepth * Math.pow(0.5 + 0.5 * Math.cos(m.ribs * th), 6);
+    const band = 0.5 + 0.5 * Math.sin(m.stripes * th);
+
+    for (let j = 0; j <= nS; j++) {
+      const s = (j / nS) * Math.PI * 2;
+      const r = R * (1 + rib + m.cordDepth * Math.sin(m.cordCount * s));
+      const dist = R * (1 + m.D) + r * Math.cos(s);              // distance from axis
+      pos.push(dist * Math.cos(th), dist * Math.sin(th),
+               -R * m.T + r * m.elong * Math.sin(s));            // height along axis
+
+      const light = 0.65 - (m.stripes > 0 ? 0.4 * band ** 3 : 0);
+      c.setHSL(m.hue, 0.55, light);
+      col.push(c.r, c.g, c.b);
+    }
+  }
+  for (let i = 0; i < nT; i++)
+    for (let j = 0; j < nS; j++) {
+      const a = i * (nS + 1) + j, b = a + nS + 1;
+      idx.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  g.rotateX(-Math.PI / 2);            // coil axis points up
+  g.computeBoundingSphere();          // centre & scale every shell to the same size
+  const { center, radius } = g.boundingSphere;
+  g.translate(-center.x, -center.y, -center.z);
+  g.scale(1 / radius, 1 / radius, 1 / radius);
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// Scene
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 1.6, 2.8);   // look down at an angle so flat spirals are visible too
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.autoRotate = true;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x333344, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(3, 4, 5);
+scene.add(sun);
+
+const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, side: THREE.DoubleSide });
+const mesh = new THREE.Mesh(buildShell(PARAMS), material);
+scene.add(mesh);
+
+function rebuild() {
+  mesh.geometry.dispose();
+  mesh.geometry = buildShell(PARAMS);
+}
+
+// ---------------------------------------------------------------------------
+// UI: one slider per parameter
+// ---------------------------------------------------------------------------
+const sliders = {};
+for (const key of Object.keys(PARAMS)) {
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `<label><span>${key}</span><span id="v-${key}"></span></label>
+                    <input type="range" min="0" max="1" step="0.01">`;
+  const input = wrap.querySelector('input');
+  input.value = PARAMS[key];
+  input.oninput = () => { PARAMS[key] = +input.value; showValues(); rebuild(); };
+  sliders[key] = input;
+  document.getElementById('sliders').appendChild(wrap);
+}
+function showValues() {
+  for (const k in PARAMS) document.getElementById('v-' + k).textContent = PARAMS[k].toFixed(2);
+}
+function setParams(p) {
+  Object.assign(PARAMS, p);
+  for (const k in PARAMS) sliders[k].value = PARAMS[k];
+  showValues(); rebuild();
+}
+document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => setParams(PRESETS[b.dataset.preset]));
+document.getElementById('random').onclick = () =>
+  setParams(Object.fromEntries(Object.keys(PARAMS).map(k => [k, Math.random()])));
+showValues();
+
+// Allow ?preset=name in the URL (handy for quick checks)
+const q = new URLSearchParams(location.search).get('preset');
+if (q && PRESETS[q]) setParams(PRESETS[q]);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>

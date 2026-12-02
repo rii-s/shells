@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Fingerprint</title>
+<script src="https://cdn.jsdelivr.net/npm/meyda@5.6.3/dist/web/meyda.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; line-height: 1.45; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+  td.num { font-family: ui-monospace, monospace; white-space: nowrap; }
+  .hint { color: #666; font-size: 13px; }
+  pre { background: #f4f4f4; padding: 12px; overflow-x: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Audio → parameters</h1>
+<p>Pick a <code>.wav</code> file. Everything runs locally in your browser.</p>
+<input type="file" id="file" accept=".wav,audio/wav">
+<p id="status" class="hint"></p>
+<div id="out"></div>
+
+<script>
+// ---- Settings -------------------------------------------------------------
+const FRAME = 1024;   // samples per analysis window (~21 ms at 48 kHz). Must be a power of 2 for Meyda.
+const HOP   = 512;    // step between windows (50% overlap)
+const FEATURES = [
+  'rms', 'zcr', 'spectralCentroid', 'spectralFlatness',
+  'spectralRolloff', 'spectralSpread', 'mfcc'
+];
+
+// Short descriptions shown in the results table.
+const INFO = {
+  duration:         'Length of the recording (seconds).',
+  loudness:         'Average RMS energy (0–1). Quiet room vs. busy street.',
+  dynamics:         'How much loudness varies (std of RMS). Steady hum = low, door slams/voices = high.',
+  eventfulness:     'Fraction of frames that suddenly jump in loudness. Counts "things happening".',
+  noisiness:        'Zero-crossing rate (0–1). High for hiss, wind, rain; low for low hums.',
+  brightness:       'Spectral centroid in Hz: the "center of mass" of the frequencies. Dull/muffled vs. bright/tinny.',
+  tonality:         '1 − spectral flatness (0–1). Near 0 = pure noise (fan, rain). Higher = pitched sounds (birds, beeps, voices).',
+  rolloff:          'Frequency (Hz) below which 99% of the energy sits. How "high" the sound reaches.',
+  bandwidth:        'Spectral spread in Hz: narrow (one sound) vs. wide (many sources at once).',
+  timbre:           '13 MFCC averages: a compact "texture fingerprint" of the overall sound.',
+  hash:             'Hash of the exact file bytes. Guarantees a unique seed even if two recordings sound alike.'
+};
+
+// ---- Helpers --------------------------------------------------------------
+const mean = a => a.reduce((s, x) => s + x, 0) / (a.length || 1);
+const std  = a => { const m = mean(a); return Math.sqrt(mean(a.map(x => (x - m) ** 2))); };
+const finite = a => a.filter(Number.isFinite);
+
+// cyrb53: small, fast 53-bit string/byte hash (public domain)
+function hashBytes(bytes) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < bytes.length; i++) {
+    h1 = Math.imul(h1 ^ bytes[i], 2654435761);
+    h2 = Math.imul(h2 ^ bytes[i], 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+// Mix all channels down to one mono Float32Array
+function toMono(buf) {
+  const out = new Float32Array(buf.length);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < d.length; i++) out[i] += d[i] / buf.numberOfChannels;
+  }
+  return out;
+}
+
+// ---- Main analysis --------------------------------------------------------
+async function analyze(file) {
+  const status = document.getElementById('status');
+  status.textContent = 'Decoding…';
+
+  const bytes = await file.arrayBuffer();
+  const hash = hashBytes(new Uint8Array(bytes));
+  const ctx = new AudioContext();
+  const audio = await ctx.decodeAudioData(bytes.slice(0));
+  const sr = audio.sampleRate;
+  const signal = toMono(audio);
+
+  Meyda.bufferSize = FRAME;
+  Meyda.sampleRate = sr;
+  const binHz = sr / FRAME;   // Meyda returns centroid/spread in FFT bins; this converts to Hz
+
+  status.textContent = 'Analyzing…';
+  const f = { rms: [], zcr: [], centroid: [], flatness: [], rolloff: [], spread: [], mfcc: [] };
+  for (let i = 0; i + FRAME <= signal.length; i += HOP) {
+    const r = Meyda.extract(FEATURES, signal.subarray(i, i + FRAME));
+    f.rms.push(r.rms);
+    f.zcr.push(r.zcr / (FRAME - 1));          // normalise to 0–1
+    if (r.rms > 1e-4) {                        // skip digital silence for spectral features
+      f.centroid.push(r.spectralCentroid * binHz);
+      f.flatness.push(r.spectralFlatness);
+      f.rolloff.push(r.spectralRolloff);
+      f.spread.push(r.spectralSpread * binHz);
+      f.mfcc.push(r.mfcc);
+    }
+  }
+  if (!f.rms.length) throw new Error('File is shorter than one analysis frame.');
+
+  // "Events": frames whose loudness is well above the recording's own typical level
+  const rmsMean = mean(f.rms), rmsStd = std(f.rms);
+  let events = 0;
+  for (let i = 1; i < f.rms.length; i++)
+    if (f.rms[i] - f.rms[i - 1] > rmsStd && f.rms[i] > rmsMean) events++;
+
+  const mfccMean = Array.from({ length: 13 }, (_, k) => mean(finite(f.mfcc.map(m => m[k]))));
+
+  const params = {
+    duration:     audio.duration,
+    loudness:     rmsMean,
+    dynamics:     rmsStd,
+    eventfulness: events / f.rms.length,
+    noisiness:    mean(f.zcr),
+    brightness:   mean(finite(f.centroid)),
+    tonality:     1 - mean(finite(f.flatness)),
+    rolloff:      mean(finite(f.rolloff)),
+    bandwidth:    mean(finite(f.spread)),
+    timbre:       mfccMean,
+    hash
+  };
+
+  render(file.name, params);
+  status.textContent = `Done. ${f.rms.length} frames analysed at ${sr} Hz.`;
+  ctx.close();
+}
+
+function fmt(v) {
+  if (Array.isArray(v)) return v.map(x => x.toFixed(2)).join(', ');
+  if (typeof v === 'number') return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(4);
+  return v;
+}
+
+function render(name, params) {
+  const rows = Object.entries(params).map(([k, v]) =>
+    `<tr><th>${k}</th><td class="num">${fmt(v)}</td><td class="hint">${INFO[k]}</td></tr>`).join('');
+  const json = JSON.stringify(params, null, 2);
+  document.getElementById('out').innerHTML =
+    `<h2>${name}</h2><table>${rows}</table>
+     <p><button id="dl">Download JSON</button></p><pre>${json}</pre>`;
+  document.getElementById('dl').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    a.download = name.replace(/\.wav$/i, '') + '.params.json';
+    a.click();
+  };
+}
+
+document.getElementById('file').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (file) analyze(file).catch(err => {
+    document.getElementById('status').textContent = 'Error: ' + err.message;
+  });
+});
+</script>
+</body>
+</html>
