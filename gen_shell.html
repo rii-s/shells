@@ -384,6 +384,20 @@
                 document.getElementById('presets').appendChild(button);
             }
 
+            // URL HASH: another page can open gen_shell.html#Alpha=85&Beta=20&... to set the sliders
+            // (used by audio_shell.html). Any slider not listed keeps its current value.
+            function applyHash() {
+                const params = new URLSearchParams(location.hash.slice(1));
+                if (!location.hash) return;
+                for (const key in inputs) {
+                    if (params.has(key)) inputs[key].setValue(Number(params.get(key)));
+                }
+                buildShell();
+                fitCamera();
+            }
+            applyHash();
+            window.addEventListener('hashchange', applyHash);
+
             window.addEventListener('resize', () => {
                 camera.aspect = window.innerWidth / window.innerHeight;
                 camera.updateProjectionMatrix();
