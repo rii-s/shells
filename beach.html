@@ -9,7 +9,28 @@
             position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
             background: rgba(0, 0, 0, 0.25); color: white; font-size: 22px; text-align: center; cursor: pointer;
         }
+        #crosshair {
+            position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px;
+            border-radius: 50%; background: white; opacity: 0.8; pointer-events: none; display: none;
+        }
+        #prompt {
+            position: fixed; left: 50%; top: 56%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px;
+            background: rgba(0, 0, 0, 0.45); color: white; font-size: 16px; pointer-events: none; display: none;
+        }
+        #talk {
+            position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); box-sizing: border-box;
+            width: min(520px, calc(100% - 32px)); padding: 18px 20px; border-radius: 16px;
+            background: #fffaf0; color: #3a2a1a; font-size: 18px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); display: none;
+        }
+        #talk button {
+            font: inherit; padding: 6px 18px; margin: 12px 8px 0 0; border: 0; border-radius: 999px;
+            background: #ffb347; color: #3a2a1a; cursor: pointer;
+        }
+        #drop { margin-top: 12px; padding: 20px; border: 2px dashed #d0a060; border-radius: 12px; text-align: center; font-size: 15px; }
+        #drop.over { background: #ffe9c4; }
+        #files { margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
     </style>
+    <script src="https://cdn.jsdelivr.net/npm/meyda@5.6.3/dist/web/meyda.min.js"></script>
     <script type="importmap">
     {
         "imports": {
@@ -20,11 +41,20 @@
     </script>
 </head>
 <body>
-<div id="hint">Click to walk<br><small>WASD move · mouse look · Shift run · Esc stop</small></div>
+<div id="hint">Click to walk<br><small>WASD move · mouse look · Shift run · E talk · Esc stop</small></div>
+<div id="crosshair"></div>
+<div id="prompt">Press E to talk</div>
+<div id="talk">
+    <div id="talkText"></div>
+    <div id="drop" hidden>Drag and drop .wav files here<ul id="files"></ul></div>
+    <div id="talkButtons"></div>
+</div>
 
 <script type="module">
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+import { makeShellGeometry } from './shell.js';
+import { extractFeatures, featuresToShell } from './audio.js';
 
 const { sin, max, abs, hypot } = Math;
 const { smoothstep } = THREE.MathUtils;
@@ -59,11 +89,15 @@ function hills(x, z) {
     return (bank + far) * (1 - mouth) * arms;
 }
 
+// Little heaps of sand pushed up around each shell: { x, z, r (radius), h (height) }
+const mounds = [];
+const moundHeight = (x, z) => mounds.reduce((sum, m) => sum + m.h * (1 - smoothstep(hypot(x - m.x, z - m.z), 0, m.r)), 0);
+
 function height(x, z) {
     const slope  = -0.06 * z;                                                  // beach slopes into the sea
     const ripple = 0.1 * sin(x * 0.23 + z * 0.11) + 0.06 * sin(x * 0.07 - z * 0.29);
     const wind   = 0.04 * sin(x * 1.1 + 2 * sin(z * 0.35)) + 0.03 * sin(z * 1.3 + x * 0.5);   // small wind ridges
-    return slope + ripple + wind + hills(x, z);
+    return slope + ripple + wind + hills(x, z) + moundHeight(x, z);
 }
 
 // How steep the ground is (0 = flat, 1 = 45°)
@@ -321,11 +355,23 @@ function updateWater(t) {
 const controls = new PointerLockControls(camera, document.body);
 const hint = document.getElementById('hint');
 hint.addEventListener('click', () => controls.lock());
-controls.addEventListener('lock', () => (hint.style.display = 'none'));
-controls.addEventListener('unlock', () => (hint.style.display = 'flex'));
+const crosshair = document.getElementById('crosshair');
+controls.addEventListener('lock', () => {
+    hint.style.display = 'none';
+    crosshair.style.display = 'block';
+});
+controls.addEventListener('unlock', () => {
+    crosshair.style.display = 'none';
+    if (!talking) hint.style.display = 'flex';   // the talk box takes over the screen while talking
+});
 
 const keys = {};
-addEventListener('keydown', e => (keys[e.code] = true));
+addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (e.code === 'KeyE' && lookingAtCube) startTalk();
+    if (e.code === 'Enter' && stage === 'drop') finishTalk();
+    if (e.code === 'Escape' && talking && stage !== 'busy') endTalk();
+});
 addEventListener('keyup', e => (keys[e.code] = false));
 
 const EYE = 1.6;
@@ -346,12 +392,196 @@ function walk(dt) {
     p.y = height(p.x, p.z) + EYE;               // follow the sand
 }
 
+// ---- THE CUBE: a stand-in character floating in the water -------------------
+const cube = new THREE.Mesh(
+    new THREE.BoxGeometry(0.8, 0.8, 0.8),
+    new THREE.MeshStandardMaterial({ color: '#ff8a65', flatShading: true })
+);
+cube.position.set(2, 0, 9);   // just past where you can wade to
+cube.castShadow = true;
+scene.add(cube);
+
+function updateCube(t) {      // bob with the waves
+    cube.position.y = SEA + TIDE * sin(t * 0.8) + 0.25 + 0.05 * sin(t * 2.1);
+    cube.rotation.set(0.08 * sin(t * 1.3), t * 0.2, 0.08 * sin(t * 1.7));
+}
+
+// Are you close to the cube and looking at it? (a ray from the middle of the screen)
+const lookRay = new THREE.Raycaster();
+lookRay.far = 4;
+const screenCentre = new THREE.Vector2(0, 0);
+let lookingAtCube = false;
+const prompt = document.getElementById('prompt');
+function checkLook() {
+    lookRay.setFromCamera(screenCentre, camera);
+    lookingAtCube = controls.isLocked && lookRay.intersectObject(cube).length > 0;
+    prompt.style.display = lookingAtCube ? 'block' : 'none';
+}
+
+// ---- TALKING ---------------------------------------------------------------
+// stage: null (not asking for files), 'drop' (waiting for .wav files), 'busy' (making shells)
+const talkBox = document.getElementById('talk');
+const talkText = document.getElementById('talkText');
+const talkButtons = document.getElementById('talkButtons');
+const drop = document.getElementById('drop');
+const fileList = document.getElementById('files');
+let talking = false, stage = null, wavs = [];
+
+// show a line of text and some buttons: [[label, onClick], ...]
+function say(text, buttons = []) {
+    talkText.textContent = text;
+    talkButtons.replaceChildren(...buttons.map(([label, onClick]) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        b.onclick = onClick;
+        return b;
+    }));
+}
+
+function startTalk() {
+    talking = true;
+    controls.unlock();                 // free the mouse for the buttons and drag and drop
+    talkBox.style.display = 'block';
+    drop.hidden = true;
+    say('Hi! Do you want to tell me about your day?', [['Yes', askForSounds], ['No', endTalk]]);
+}
+
+function askForSounds() {
+    stage = 'drop';
+    wavs = [];
+    fileList.replaceChildren();
+    drop.hidden = false;
+    say('Drop in the sounds of your day. Press Enter when you are done.', [['Done', finishTalk], ['Never mind', endTalk]]);
+}
+
+async function finishTalk() {
+    if (stage !== 'drop' || !wavs.length) return;
+    stage = 'busy';
+    drop.hidden = true;
+    say('Listening…');
+    let made = 0;
+    for (const file of wavs) {
+        try {
+            addShell(await extractFeatures(file));
+            made++;
+        } catch (err) {
+            console.warn(file.name, err);
+        }
+    }
+    stage = null;
+    say(made ? `Thank you for telling me. I left ${made === 1 ? 'something' : made + ' things'} on the beach for you.`
+             : "Sorry, I couldn't hear those files.", [['Bye', endTalk]]);
+}
+
+function endTalk() {
+    talking = false;
+    stage = null;
+    talkBox.style.display = 'none';
+    hint.style.display = 'flex';       // click to walk again
+}
+
+// Drag and drop: only .wav files are kept. Stop the browser opening files dropped anywhere else.
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => e.preventDefault());
+drop.addEventListener('dragover', () => drop.classList.add('over'));
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => {
+    drop.classList.remove('over');
+    for (const file of e.dataTransfer.files) {
+        if (!/\.wav$/i.test(file.name)) continue;
+        wavs.push(file);
+        const li = document.createElement('li');
+        li.textContent = '🐚 ' + file.name;
+        fileList.append(li);
+    }
+});
+
+// ---- SHELLS ON THE BEACH ---------------------------------------------------
+const shellMaterial = new THREE.MeshStandardMaterial({ color: '#fff3e6', roughness: 0.6, side: THREE.DoubleSide });
+const shells = [];
+
+// A free spot anywhere on the sand, from the waterline up to the foot of the bank,
+// not on a rock, bush or another shell
+function shellSpot() {
+    for (let tries = 0; tries < 300; tries++) {
+        const x = rand(-19, 19), z = rand(-19, 2);
+        if (canStand(x, z) && height(x, z) < 1.4 && shells.every(s => hypot(x - s.position.x, z - s.position.z) > 1.5)) return [x, z];
+    }
+    return [rand(-4, 4), rand(-5, 0)];
+}
+
+// Push up a heap of sand at (x, z): add a mound, then re-shape the sand (and the sea floor under the water) near it
+function raiseSand(x, z, r, h) {
+    mounds.push({ x, z, r, h });
+    const near = (px, pz) => hypot(px - x, pz - z) < r;
+    for (let i = 0; i < groundPos.count; i++) {
+        if (near(groundPos.getX(i), groundPos.getZ(i))) groundPos.setY(i, height(groundPos.getX(i), groundPos.getZ(i)));
+    }
+    groundPos.needsUpdate = true;
+    for (let i = 0; i < waterPos.count; i++) {
+        if (near(waterPos.getX(i), waterPos.getZ(i))) floor[i] = height(waterPos.getX(i), waterPos.getZ(i));
+    }
+}
+
+function addShell(features) {
+    const { shell: params, type, scaled } = featuresToShell(features);
+    const geometry = makeShellGeometry(params);
+    if (!geometry) throw new Error('no valid shell for these parameters');
+    geometry.center();
+    geometry.computeBoundingBox();
+
+    // as in gen_shell.html: apex up, and scale.y = -1 for the same coiling direction
+    const mesh = new THREE.Mesh(geometry, shellMaterial);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.scale.y = -1;
+    mesh.castShadow = mesh.receiveShadow = true;
+
+    // the holder sets size and pose: longest side 0.6–1 m (louder = bigger)
+    const holder = new THREE.Group();
+    holder.add(mesh);
+    const dims = geometry.boundingBox.getSize(new THREE.Vector3());
+    const size = 0.6 + 0.4 * scaled.loud;
+    holder.scale.setScalar(size / max(dims.x, dims.y, dims.z));
+    const [x, z] = shellSpot();
+    raiseSand(x, z, 0.7 * size + 0.4, 0.12 * size);
+    holder.position.set(x, 0, z);
+
+    // world positions of every 10th vertex, for the current pose
+    const pos = geometry.attributes.position, v = new THREE.Vector3();
+    function points(each) {
+        holder.updateMatrixWorld(true);
+        for (let i = 0; i < pos.count; i += 10) each(v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld));
+    }
+
+    // Settle like a real shell: try a few random poses and keep the one whose middle sits
+    // lowest above its lowest point (the steadiest way to lie, not balanced on a tip)
+    let best = null, bestRise = Infinity;
+    for (let tries = 0; tries < 16; tries++) {
+        holder.rotation.set(rand(0, 6.3), rand(0, 6.3), rand(0, 6.3));
+        let lowest = Infinity;
+        points(p => (lowest = Math.min(lowest, p.y)));
+        if (-lowest < bestRise) { bestRise = -lowest; best = holder.rotation.clone(); }
+    }
+    holder.rotation.copy(best);
+
+    // Drop it until its lowest point touches the sand right under that point, then sink it in a little
+    let gap = Infinity;
+    points(p => (gap = Math.min(gap, p.y - height(p.x, p.z))));
+    holder.position.y -= gap + 0.2 * size;
+
+    holder.userData = { type, params };
+    scene.add(holder);
+    shells.push(holder);
+}
+
 // ---- LOOP ------------------------------------------------------------------
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
     const dt = Math.min(clock.getDelta(), 0.1);
     walk(dt);
     updateWater(clock.elapsedTime);
+    updateCube(clock.elapsedTime);
+    checkLook();
     sky.position.copy(camera.position);
     renderer.render(scene, camera);
 });
