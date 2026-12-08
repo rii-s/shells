@@ -354,6 +354,7 @@ function updateWater(t) {
 // ---- WALKING ---------------------------------------------------------------
 const controls = new PointerLockControls(camera, document.body);
 const hint = document.getElementById('hint');
+controls.pointerSpeed = 3.5;
 hint.addEventListener('click', () => controls.lock());
 const crosshair = document.getElementById('crosshair');
 controls.addEventListener('lock', () => {
@@ -380,7 +381,7 @@ const canStand = (x, z) => height(x, z) < 1.6 && z < 8 && solid.every(r => hypot
 function walk(dt) {
     const p = camera.position, oldX = p.x, oldZ = p.z;
     if (controls.isLocked) {
-        const speed = (keys.ShiftLeft || keys.ShiftRight ? 6 : 2.5) * dt;
+        const speed = (keys.ShiftLeft || keys.ShiftRight ? 8 : 5) * dt;
         controls.moveForward(((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0)) * speed);
         controls.moveRight(((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * speed);
     }
