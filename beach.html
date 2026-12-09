@@ -10,9 +10,11 @@
             background: rgba(0, 0, 0, 0.25); color: white; font-size: 22px; text-align: center; cursor: pointer;
         }
         #crosshair {
-            position: fixed; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px;
-            border-radius: 50%; background: white; opacity: 0.8; pointer-events: none; display: none;
+            position: fixed; left: 50%; top: 50%; width: 32px; height: 32px;
+            background: url('references/crosshair_blur.png') center / contain no-repeat; pointer-events: none; display: none;
+            transition: transform 0.15s ease-out;
         }
+        #crosshair.active { transform: scale(1.25); }   /* looking at something you can use */
         #prompt {
             position: fixed; left: 50%; top: 56%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px;
             background: rgba(0, 0, 0, 0.45); color: white; font-size: 16px; pointer-events: none; display: none;
@@ -41,7 +43,7 @@
     </script>
 </head>
 <body>
-<div id="hint">Click to walk<br><small>WASD move · mouse look · Shift run · E talk · Esc stop</small></div>
+<div id="hint">Click to walk<br><small>WASD move · mouse look · Shift run · E talk · P paint on/off · C crosshair · hold click to carry a shell · Esc stop</small></div>
 <div id="crosshair"></div>
 <div id="prompt">Press E to talk</div>
 <div id="talk">
@@ -55,25 +57,38 @@ import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { makeShellGeometry } from './shell.js';
 import { extractFeatures, featuresToShell } from './audio.js';
+import { Painterly } from './painterly.js';
 
 const { sin, max, abs, hypot } = Math;
 const { smoothstep } = THREE.MathUtils;
 
 // ---- COLOURS ---------------------------------------------------------------
 // Palette from the references: creamy off-white everywhere, painterly blue water, peachy orange accents
-const SKY_TOP   = new THREE.Color('#dfe7e8');   // cream with a hint of blue overhead
-const HORIZON   = new THREE.Color('#e3ddcc');   // cream (also the fog colour)
-const DRY_SAND  = new THREE.Color('#e5dac6');   // warm creamy off-white
-const WET_SAND  = new THREE.Color('#dcd7ca');   // cream, a touch darker where the water has been
-const GRASS     = new THREE.Color('#cfccbe');   // pale blue, like the light brush strokes
-const SHRUB     = new THREE.Color('#e2d9c8');   // a little deeper pale blue
-const ROCK      = new THREE.Color('#cfccbe');   // warm cream
-const DEEP      = new THREE.Color('#efe7d6');   // cyan-blue, close to the shallows
-const SHALLOW   = new THREE.Color('#4abcd9');   // bright cyan
-const FOAM      = new THREE.Color('#bfd9d5');   // cream foam
-const PEACH     = new THREE.Color('#f79463');   // creamy salmon / peach orange
+// const SKY_TOP   = new THREE.Color('#dfe7e8');   // cream with a hint of blue overhead
+// const HORIZON   = new THREE.Color('#e3ddcc');   // cream (also the fog colour)
+// const DRY_SAND  = new THREE.Color('#e5dac6');   // warm creamy off-white
+// const WET_SAND  = new THREE.Color('#dcd7ca');   // cream, a touch darker where the water has been
+// const GRASS     = new THREE.Color('#cfccbe');   // pale blue, like the light brush strokes
+// const SHRUB     = new THREE.Color('#e2d9c8');   // a little deeper pale blue
+// const ROCK      = new THREE.Color('#cfccbe');   // warm cream
+// const DEEP      = new THREE.Color('#efe7d6');   // cyan-blue, close to the shallows
+// const SHALLOW   = new THREE.Color('#4abcd9');   // bright cyan
+// const FOAM      = new THREE.Color('#bfd9d5');   // cream foam
+// const PEACH     = new THREE.Color('#f79463');   // creamy salmon / peach orange
 
-// ---- SHAPE OF THE COVE -----------------------------------------------------
+const SKY_TOP   = new THREE.Color('#dfe7e8');   // cream with a hint of blue overhead
+const HORIZON   = new THREE.Color('#d7e9ef');   // cream (also the fog colour)
+const DRY_SAND  = new THREE.Color('#eff2ef');   // warm creamy off-white
+const WET_SAND  = new THREE.Color('#d7e9ef');   // cream, a touch darker where the water has been
+const GRASS     = new THREE.Color('#d7e9ef');   // pale blue, like the light brush strokes
+const SHRUB     = new THREE.Color('#eff2ef');   // a little deeper pale blue
+const ROCK      = new THREE.Color('#eff2ef');   // warm cream
+const DEEP      = new THREE.Color('#98c5e4');   // cyan-blue, close to the shallows
+const SHALLOW   = new THREE.Color('#73b2e2');   // bright cyan
+const FOAM      = new THREE.Color('#c1dfed');   // cream foam
+const PEACH     = new THREE.Color('#f2895c');   // creamy salmon / peach orange
+
+// ---- SHAPE OF THE COVE -------x----------------------------------------------
 // The sea is toward +z. The ground is one height function, so the camera (and later the
 // shells) can sit on it with y = height(x, z).
 const SEA = 0;       // average water level
@@ -112,6 +127,10 @@ function steep(x, z) {
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(devicePixelRatio);
+
+// Painterly brush-stroke post-processing (painterly.js). Tweak painter.settings to change the look.
+const painter = new Painterly(renderer);
+let painterly = true;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
@@ -135,15 +154,30 @@ scene.add(sun);
 
 // ---- SKY: a big sphere, blue at the top fading to pale at the horizon -------
 const skyGeo = new THREE.SphereGeometry(500, 32, 16);
-const skyColors = [];
-for (let i = 0; i < skyGeo.attributes.position.count; i++) {
-    const up = max(0, skyGeo.attributes.position.getY(i) / 500);
-    const c = HORIZON.clone().lerp(SKY_TOP, up ** 0.5);
-    skyColors.push(c.r, c.g, c.b);
-}
-skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(skyColors, 3));
-const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }));
+// const skyColors = [];
+// for (let i = 0; i < skyGeo.attributes.position.count; i++) {
+//     const up = max(0, skyGeo.attributes.position.getY(i) / 500);
+//     const c = HORIZON.clone().lerp(SKY_TOP, up ** 0.5);
+//     skyColors.push(c.r, c.g, c.b);
+// }
+const skyTex = new THREE.TextureLoader().load('./references/sky.png');
+skyTex.colorSpace = THREE.SRGBColorSpace;
+skyTex.wrapS = THREE.RepeatWrapping;
+skyTex.repeat.x = -1;
+const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false }));
+// skyGeo.setAttribute('color', new THREE.Float32BufferAttribute(skyColors, 3));
+// const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false }));
 scene.add(sky);
+
+// A small peach sun disc, low over the sea. Like the sky it moves with the camera, so it stays
+// far away. (It's for looks; the light still comes from the sun light above.)
+const SUN_DIR = new THREE.Vector3(-0.45, 0.3, .8).normalize();   // left of centre, a little above the horizon
+const sunDisc = new THREE.Mesh(new THREE.CircleGeometry(10, 48), new THREE.MeshBasicMaterial({ color: PEACH, fog: false }));
+// scene.add(sunDisc);
+function updateSunDisc() {
+    sunDisc.position.copy(camera.position).addScaledVector(SUN_DIR, 400);
+    sunDisc.lookAt(camera.position);
+}
 
 // ---- GROUND: sand, rock faces and grassy tops in one mesh -------------------
 // 0.5 m between vertices: faceted like low poly, but fine enough for small shells.
@@ -290,80 +324,102 @@ const waterGeo = new THREE.PlaneGeometry(160, 100, 160, 100).rotateX(-Math.PI / 
 const waterPos = waterGeo.attributes.position;
 const floor = [];   // ground height under each water vertex
 for (let i = 0; i < waterPos.count; i++) floor.push(height(waterPos.getX(i), waterPos.getZ(i)));
-waterGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(waterPos.count * 3), 3));
+// colour AND alpha per vertex (4 numbers), so the water can be clearer in some places than others
+waterGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(waterPos.count * 4), 4));
 const water = new THREE.Mesh(waterGeo, new THREE.MeshPhongMaterial({
-    vertexColors: true, flatShading: true, transparent: true, opacity: 0.7,
+    vertexColors: true, flatShading: true, transparent: true,
     shininess: 90, specular: '#ffffff',   // sun glints on the facets
 }));
 scene.add(water);
 
-/**
-// Reflections: thin white streaks drawn on a canvas, laid over the water and drifting slowly.
-// They share the water's vertices; each vertex's alpha says how strongly they show there.
-function glintTexture() {
-    const size = 256, canvas = document.createElement('canvas');
-    canvas.width = canvas.height = size;
-    const g = canvas.getContext('2d');
-    g.fillStyle = 'white';
-    for (let i = 0; i < 70; i++) {
-        const x = Math.random() * size, y = Math.random() * size;
-        const rx = rand(8, 30), ry = rand(1, 3.5);
-        for (const dx of [-size, 0, size]) for (const dy of [-size, 0, size]) {   // wrap so the texture tiles
-            g.beginPath(); g.ellipse(x + dx, y + dy, rx, ry, 0, 0, 2 * Math.PI); g.fill();
+// ---- LIGHT PATTERNS ON THE SAND UNDER THE WATER (caustics) -----------------
+// A thin sheet lying on the sea floor near the shore, drawing moving bright lines (added on top of
+// the sand's colour). They show only where the water covers the sand and fade out as it gets deep.
+// The pattern is the well-known "water turbulence" shader by joltz0r on Shadertoy.
+const causticGeo = new THREE.PlaneGeometry(160, 44, 320, 88).rotateX(-Math.PI / 2).translate(0, 0, 10);
+const causticPos = causticGeo.attributes.position;
+for (let i = 0; i < causticPos.count; i++) causticPos.setY(i, height(causticPos.getX(i), causticPos.getZ(i)) + 0.02);
+const caustics = new THREE.Mesh(causticGeo, new THREE.ShaderMaterial({
+    uniforms: { time: { value: 0 }, level: { value: SEA }, strength: { value: 0.35 } },
+    vertexShader: `
+        varying vec3 vWorld;
+        void main() {
+            vWorld = (modelMatrix * vec4(position, 1.0)).xyz;
+            gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
+        }`,
+    fragmentShader: `
+        uniform float time, level, strength;
+        varying vec3 vWorld;
+        const float TAU = 6.28318530718;
+        float caustic(vec2 p, float t) {
+            vec2 i = p;
+            float c = 1.0, inten = 0.005;
+            for (int n = 0; n < 4; n++) {
+                float tt = t * (1.0 - (3.5 / float(n + 1)));
+                i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
+                c += 1.0 / length(vec2(p.x / (sin(i.x + tt) / inten), p.y / (cos(i.y + tt) / inten)));
+            }
+            c /= 4.0;
+            c = 1.17 - pow(c, 1.4);
+            return pow(abs(c), 8.0);
         }
-    }
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(20, 17);                          // one tile about every 6 m
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-}
-
-const glintGeo = new THREE.BufferGeometry();
-glintGeo.setIndex(waterGeo.index);
-glintGeo.setAttribute('position', waterPos);                   // same vertices as the water
-glintGeo.setAttribute('uv', waterGeo.attributes.uv);
-glintGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(waterPos.count * 4).fill(1), 4));
-const glints = new THREE.Mesh(glintGeo, new THREE.MeshBasicMaterial({
-    map: glintTexture(), vertexColors: true, transparent: true, depthWrite: false,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,   // draw on top of the water
+        void main() {
+            float depth = level - vWorld.y;
+            float show = smoothstep(0.03, 0.2, depth) * (1.0 - smoothstep(0.8, 2.5, depth));   // shallow water only
+            vec2 p = mod(vWorld.xz * 0.45, TAU) - 250.0;   // pattern repeats about every 14 m
+            float light = clamp(caustic(p, time * 0.5 + 23.0), 0.0, 1.0);
+            gl_FragColor = vec4(vec3(1.0, 0.98, 0.92) * light * show * strength, 1.0);
+        }`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
 }));
-glints.renderOrder = 1;
-scene.add(glints);
-**/
+caustics.renderOrder = -1;   // drawn before the water, so they show through it
+scene.add(caustics);
 
 const c = new THREE.Color();
 function updateWater(t) {
     const level = SEA + TIDE * sin(t * 0.8);                       // the wash: up and down the shore
+    const cam = camera.position;
     for (let i = 0; i < waterPos.count; i++) {
         const x = waterPos.getX(i), z = waterPos.getZ(i);
+
         const y = level
             + 0.06 * sin(0.5 * z - 1.5 * t + 0.1 * x)              // swells rolling toward the beach
             + 0.03 * sin(0.9 * x + 0.7 * t);                        // small chop
         waterPos.setY(i, y);
 
+        // colour: shallow -> deep, white-ish foam right at the edge
         const depth = y - floor[i];
+        const foam = 1 - smoothstep(depth, 0, 0.15);
         c.copy(SHALLOW).lerp(DEEP, smoothstep(depth, 0.3, 2.5));
-        c.lerp(FOAM, 1 - smoothstep(depth, 0, 0.15));
-        waterGeo.attributes.color.setXYZ(i, c.r, c.g, c.b);
-        // glintGeo.attributes.color.setW(i, 0.8 * smoothstep(depth, 0.1, 0.8));   // no streaks right at the edge
+        c.lerp(FOAM, foam);
+
+        // see-through: clear in the shallows, more solid when deep, and (Fresnel) more solid and
+        // a little sky-tinted when you look across the water instead of down into it
+        const dx = cam.x - x, dy = cam.y - y, dz = cam.z - z;
+        const facing = Math.abs(dy) / Math.sqrt(dx * dx + dy * dy + dz * dz);   // 1 = looking straight down
+        const fresnel = 0.02 + 0.98 * Math.pow(1 - facing, 5);
+        c.lerp(HORIZON, 0.25 * fresnel);
+        let alpha = 0.2 + 0.65 * smoothstep(depth, 0.05, 2.5) + 0.6 * fresnel;
+        alpha = Math.min(1, Math.max(alpha, 0.85 * foam));
+        waterGeo.attributes.color.setXYZW(i, c.r, c.g, c.b, alpha);
     }
-    // glints.material.map.offset.set(t * 0.015, t * 0.03);          // drift
-    // glints.material.opacity = 0.6 + 0.2 * sin(t * 2);              // shimmer
     waterPos.needsUpdate = true;
     waterGeo.attributes.color.needsUpdate = true;
-    // glintGeo.attributes.color.needsUpdate = true;
+
+    caustics.material.uniforms.time.value = t;
+    caustics.material.uniforms.level.value = level;
 }
 
 // ---- WALKING ---------------------------------------------------------------
 const controls = new PointerLockControls(camera, document.body);
 const hint = document.getElementById('hint');
-controls.pointerSpeed = 3.5;
+controls.pointerSpeed = 4;
 hint.addEventListener('click', () => controls.lock());
 const crosshair = document.getElementById('crosshair');
+let showCrosshair = true;   // C turns it on/off
 controls.addEventListener('lock', () => {
     hint.style.display = 'none';
-    crosshair.style.display = 'block';
+    crosshair.style.display = showCrosshair ? 'block' : 'none';
 });
 controls.addEventListener('unlock', () => {
     crosshair.style.display = 'none';
@@ -374,6 +430,11 @@ const keys = {};
 addEventListener('keydown', e => {
     keys[e.code] = true;
     if (e.code === 'KeyE' && lookingAtCube) startTalk();
+    if (e.code === 'KeyP' && !talking) painterly = !painterly;   // compare with and without the paint effect
+    if (e.code === 'KeyC' && controls.isLocked) {
+        showCrosshair = !showCrosshair;
+        crosshair.style.display = showCrosshair ? 'block' : 'none';
+    }
     if (e.code === 'Enter' && stage === 'drop') finishTalk();
     if (e.code === 'Escape' && talking && stage !== 'busy') endTalk();
 });
@@ -385,7 +446,7 @@ const canStand = (x, z) => height(x, z) < 1.6 && z < 20 && solid.every(r => hypo
 function walk(dt) {
     const p = camera.position, oldX = p.x, oldZ = p.z;
     if (controls.isLocked) {
-        const speed = (keys.ShiftLeft || keys.ShiftRight ? 8 : 5) * dt;
+        const speed = (keys.ShiftLeft || keys.ShiftRight ? 15 : 10) * dt;
         controls.moveForward(((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0)) * speed);
         controls.moveRight(((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * speed);
     }
@@ -445,6 +506,7 @@ function say(text, buttons = []) {
 
 function startTalk() {
     talking = true;
+    stopShell();                       // no shell playing over the conversation
     controls.unlock();                 // free the mouse for the buttons and drag and drop
     talkBox.style.display = 'block';
     drop.hidden = true;
@@ -467,7 +529,7 @@ async function finishTalk() {
     let made = 0;
     for (const file of wavs) {
         try {
-            addShell(await extractFeatures(file));
+            addShell(await extractFeatures(file), file);
             made++;
         } catch (err) {
             console.warn(file.name, err);
@@ -482,7 +544,9 @@ function endTalk() {
     talking = false;
     stage = null;
     talkBox.style.display = 'none';
-    hint.style.display = 'flex';       // click to walk again
+    // go straight back to walking; only show "click to walk" if the browser refuses (e.g. closed with Esc)
+    document.addEventListener('pointerlockerror', () => { if (!talking) hint.style.display = 'flex'; }, { once: true });
+    controls.lock();
 }
 
 // Drag and drop: only .wav files are kept. Stop the browser opening files dropped anywhere else.
@@ -503,6 +567,31 @@ drop.addEventListener('drop', e => {
 
 // ---- SHELLS ON THE BEACH ---------------------------------------------------
 const shellMaterial = new THREE.MeshStandardMaterial({ color: PEACH, roughness: 0.7, side: THREE.DoubleSide });
+
+// Each shell gets its own copy of the material, so it can swell on its own when it plays (see LISTENING).
+// The swelling happens on the graphics card: every point moves outward (aDir) by its ring's thickness
+// (aSize) x uAmount, with a gentle ripple. Much faster than moving the points in JavaScript.
+function swellMaterial() {
+    const m = shellMaterial.clone();
+    m.userData.swell = { uAmount: { value: 0 }, uTime: { value: 0 }, uWobble: { value: WOBBLE } };
+    m.onBeforeCompile = swellShader;
+    return m;
+}
+function swellShader(shader) {
+    Object.assign(shader.uniforms, this.userData.swell);
+    shader.vertexShader = `
+        attribute vec3 aDir;
+        attribute float aSize;
+        attribute float aU;
+        attribute float aS;
+        uniform float uAmount;
+        uniform float uTime;
+        uniform float uWobble;
+    ` + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        float ripple = 1.0 - uWobble + uWobble * sin(6.0 * aS - 3.0 * uTime + 25.0 * aU);
+        transformed += aDir * aSize * uAmount * ripple;`);
+}
+const hitboxMaterial = new THREE.MeshBasicMaterial();
 const shells = [];
 
 // A free spot anywhere on the sand, from the waterline up to the foot of the bank,
@@ -528,7 +617,43 @@ function raiseSand(x, z, r, h) {
     }
 }
 
-function addShell(features) {
+// A stain in the water's colours on the sand around each shell: a soft radial gradient
+// on a small sheet of mesh that follows the sand.
+function stainTexture() {
+    const W = 128, canvas = document.createElement('canvas');
+    canvas.width = canvas.height = W;
+    const g = canvas.getContext('2d');
+    const rgba = (c, a) => `rgba(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)}, ${a})`;
+    const shallow = SHALLOW.clone().convertLinearToSRGB(), deep = DEEP.clone().convertLinearToSRGB();
+    const grad = g.createRadialGradient(W / 2, W / 2, 0, W / 2, W / 2, W / 2);
+    grad.addColorStop(0, rgba(deep, 0.45));      // strongest right under the shell
+    grad.addColorStop(0.45, rgba(shallow, 0.25));
+    grad.addColorStop(1, rgba(shallow, 0));      // fades out to nothing at the edge
+    g.fillStyle = grad;
+    g.fillRect(0, 0, W, W);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+}
+
+function addStain(x, z, size) {
+    const w = 4 * size + 0.4;                 // about 1.3–1.9 m across, centred on the shell
+    const geometry = new THREE.PlaneGeometry(w, w / 2, 12, 12)
+        .rotateX(-Math.PI / 2)
+        .rotateY(rand(0, 2 * Math.PI))
+        .translate(x, 0, z);
+    const pos = geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) pos.setY(i, height(pos.getX(i), pos.getZ(i)) + 0.02);   // lie on the sand
+    const stain = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+        map: stainTexture(), transparent: true, depthWrite: false, roughness: 1,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,   // drawn on top of the sand
+    }));
+    stain.receiveShadow = true;
+    scene.add(stain);
+    return stain;
+}
+
+function addShell(features, file) {
     const { shell: params, type, scaled } = featuresToShell(features);
     const geometry = makeShellGeometry(params);
     if (!geometry) throw new Error('no valid shell for these parameters');
@@ -545,10 +670,34 @@ function addShell(features) {
     const holder = new THREE.Group();
     holder.add(mesh);
     const dims = geometry.boundingBox.getSize(new THREE.Vector3());
+
+    // for swelling when it plays: which way each point moves, and how far (see swellMaterial)
+    const b = captureBase(geometry);
+    geometry.setAttribute('aDir', new THREE.BufferAttribute(b.dir, 3));
+    geometry.setAttribute('aSize', new THREE.BufferAttribute(b.size, 1));
+    geometry.setAttribute('aU', new THREE.BufferAttribute(b.u, 1));
+    geometry.setAttribute('aS', new THREE.BufferAttribute(b.s, 1));
+    mesh.material = swellMaterial();
+
+    // an invisible box around it, for looking at and picking up: checking a box is instant,
+    // checking every one of a big shell's 400k triangles each frame was what made things slow
+    const hitbox = new THREE.Mesh(new THREE.BoxGeometry(dims.x, dims.y, dims.z), hitboxMaterial);
+    geometry.boundingBox.getCenter(hitbox.position);
+    hitbox.visible = false;
+    hitbox.userData.holder = holder;
+    mesh.add(hitbox);
     const size = 0.6 + 0.4 * scaled.loud;
     holder.scale.setScalar(size / max(dims.x, dims.y, dims.z));
-    const [x, z] = shellSpot();
-    raiseSand(x, z, 0.7 * size + 0.4, 0.12 * size);
+    holder.userData = { type, params, file, mesh, size, hitbox };   // file and mesh: for listening to it (see below)
+    settleShell(holder, ...shellSpot());
+    scene.add(holder);
+    shells.push(holder);
+}
+
+// Lay a shell down on the sand at (x, z): pick a steady pose, pile a little sand around it,
+// stain the sand, and sink it in a bit. Used for new shells and for shells you put down.
+function settleShell(holder, x, z) {
+    const { mesh, size } = holder.userData, geometry = mesh.geometry;
     holder.position.set(x, 0, z);
 
     // world positions of every 10th vertex, for the current pose
@@ -569,14 +718,301 @@ function addShell(features) {
     }
     holder.rotation.copy(best);
 
+    // How tall it stands in this pose. Long thin spires lie low, so the sinking and the sand
+    // piled around them go by this, not by their length (otherwise they end up buried).
+    let lo = Infinity, hi = -Infinity;
+    points(p => { lo = Math.min(lo, p.y); hi = Math.max(hi, p.y); });
+    const thick = hi - lo;
+    const mound = { x, z, r: 0.7 * size + 0.4, h: Math.min(0.12 * size, 0.25 * thick) };
+    raiseSand(mound.x, mound.z, mound.r, mound.h);
+    holder.userData.mound = mound;
+    holder.userData.stain = addStain(x, z, size);
+
     // Drop it until its lowest point touches the sand right under that point, then sink it in a little
     let gap = Infinity;
     points(p => (gap = Math.min(gap, p.y - height(p.x, p.z))));
-    holder.position.y -= gap + 0.2 * size;
+    holder.position.y -= gap + Math.min(0.2 * size, 0.2 * thick);
+}
 
-    holder.userData = { type, params };
-    scene.add(holder);
-    shells.push(holder);
+// ---- LISTENING TO SHELLS ---------------------------------------------------
+// Look at a shell for LISTEN_AFTER seconds and it plays the recording it was made from. While it plays,
+// its surface swells with the recording's loudness, measured against the recording itself (its quiet parts
+// = still, its loud parts = full). Each point only moves outward from the middle of its own ring, by at
+// most REACT x that ring's thickness, so the shell keeps its shape. Same as clicking a shell in gen_shell.html.
+const LISTEN_AFTER = 1;        // seconds of looking before it plays
+const STOP_AFTER = 0.4;        // seconds of looking away before it stops (a short grace, so a wobble doesn't cut it off)
+const FADE = 0.8;              // seconds to ease the sound and movement in at the start, and out when it stops or ends
+const REACT = 0.18;            // how strongly the surface moves (0.18 = up to 18% of the tube's thickness)
+const WOBBLE = 0.15;           // how much the ripple varies the swelling (0 = even swell; it used to be 0.45)
+const STEP_S = Math.PI / 36;   // 5°: points around each ring, as in shell.js
+const HOP = 1024;              // loudness is measured in steps of this many samples
+// Volume: every recording is turned DOWN (never up) so its loud parts sit at about LOUDEST_DB,
+// and everything then goes through a limiter that squashes any sudden peaks above LIMIT_DB.
+const LOUDEST_DB = -24;        // lower = quieter overall
+const LIMIT_DB = -18;          // nothing gets much louder than this
+let limiter = null;
+function output() {
+    if (!limiter) {
+        limiter = audioCtx.createDynamicsCompressor();
+        limiter.threshold.value = LIMIT_DB;
+        limiter.knee.value = 0;
+        limiter.ratio.value = 20;
+        limiter.attack.value = 0.003;
+        limiter.release.value = 0.25;
+        limiter.connect(audioCtx.destination);
+    }
+    return limiter;
+}
+const shellRay = new THREE.Raycaster();
+shellRay.far = 6;              // how far away a shell can be and still be "looked at"
+let audioCtx = null, playing = null, gazed = null, gazeTime = 0, awayTime = 0, playToken = 0;
+let players = [];              // the shell you're listening to, plus any still fading out
+
+// for each point of a shell: which way is outward, how thick its ring is,
+// where it is along the spiral (u: 0 = tip, 1 = opening) and around the ring (s)
+function captureBase(geometry) {
+    const a = geometry.attributes.position.array, count = a.length / 3;
+    const ringSize = Math.round(2 * Math.PI / STEP_S) + 1, rings = count / ringSize;
+    const base = { dir: new Float32Array(a.length), size: new Float32Array(count),
+                   u: new Float32Array(count), s: new Float32Array(count) };
+    for (let i = 0; i < rings; i++) {
+        let cx = 0, cy = 0, cz = 0;
+        for (let j = 0; j < ringSize; j++) { const k = 3 * (i * ringSize + j); cx += a[k]; cy += a[k + 1]; cz += a[k + 2]; }
+        cx /= ringSize; cy /= ringSize; cz /= ringSize;
+        for (let j = 0; j < ringSize; j++) {
+            const v = i * ringSize + j, k = 3 * v;
+            const dx = a[k] - cx, dy = a[k + 1] - cy, dz = a[k + 2] - cz, d = hypot(dx, dy, dz) || 1;
+            base.dir[k] = dx / d; base.dir[k + 1] = dy / d; base.dir[k + 2] = dz / d;
+            base.size[v] = d;
+            base.u[v] = rings > 1 ? i / (rings - 1) : 1;
+            base.s[v] = j * STEP_S;
+        }
+    }
+    return base;
+}
+
+// loudness over time (0–1) relative to the recording itself, in decibels:
+// its quietest 10% count as 0 and its loudest 5% as 1, so a few spikes don't set the scale
+function makeEnvelope(buf) {
+    const n = max(1, Math.floor(buf.length / HOP));
+    const env = new Float32Array(n);
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+        const d = buf.getChannelData(c);
+        for (let f = 0; f < n; f++) {
+            let sum = 0;
+            for (let i = f * HOP; i < Math.min(d.length, (f + 1) * HOP); i++) sum += d[i] * d[i];
+            env[f] += sum / HOP / buf.numberOfChannels;
+        }
+    }
+    for (let f = 0; f < n; f++) env[f] = 10 * Math.log10(env[f] + 1e-12);
+    const sorted = Array.from(env).sort((x, y) => x - y);
+    const lo = sorted[Math.floor(0.1 * (n - 1))], hi = sorted[Math.floor(0.95 * (n - 1))];
+    for (let f = 0; f < n; f++) env[f] = Math.min(1, Math.max(0, (env[f] - lo) / ((hi - lo) || 1)));
+    const volume = Math.min(1, 10 ** ((LOUDEST_DB - hi) / 20));   // turn loud recordings down to LOUDEST_DB
+    return { envelope: env, envRate: buf.sampleRate / HOP, volume };
+}
+
+// how far faded in a player is right now (0–1): rises over FADE at the start, falls over FADE before
+// the recording ends, and falls from wherever it was once stopShell() is called. The volume follows the same curve.
+function fadeOf(p, now) {
+    let f = Math.min(1, (now - p.startedAt) / FADE, (p.endsAt - now) / FADE);
+    if (p.stopAt != null) f = Math.min(f, 1 - (now - p.stopAt) / FADE);
+    return Math.max(0, f);
+}
+
+async function playShell(holder) {
+    stopShell();
+    const token = ++playToken, d = holder.userData;
+    try {
+        audioCtx ??= new AudioContext();
+        await audioCtx.resume();
+        if (!d.buffer) {
+            d.buffer = await audioCtx.decodeAudioData(await d.file.arrayBuffer());
+            Object.assign(d, makeEnvelope(d.buffer));
+        }
+    } catch (err) {
+        console.warn("couldn't play", d.file?.name, err);
+        d.failed = true;
+        return;
+    }
+    if (token !== playToken) return;   // you looked at another shell meanwhile
+    // this shell may still be fading out from a moment ago: let the new play take over its surface
+    for (const old of players.filter(q => q.holder === holder)) finish(old, false);
+
+    const src = audioCtx.createBufferSource(), gain = audioCtx.createGain();
+    src.buffer = d.buffer;
+    src.connect(gain).connect(output());
+    const t0 = audioCtx.currentTime, p = { holder, src, gain, startedAt: t0, endsAt: t0 + d.buffer.duration, level: 0, stopAt: null };
+    // volume: ease in from silence, and ease out before the end
+    const g = gain.gain;
+    g.setValueAtTime(0, t0);
+    g.linearRampToValueAtTime(d.volume, t0 + Math.min(FADE, d.buffer.duration / 2));
+    if (d.buffer.duration > 2 * FADE) {
+        g.setValueAtTime(d.volume, p.endsAt - FADE);
+        g.linearRampToValueAtTime(0, p.endsAt);
+    }
+    src.onended = () => finish(p, true);
+    players.push(p);
+    playing = p;
+    awayTime = 0;
+    src.start(t0);
+}
+
+// ease the current shell out (sound and movement); it's removed once it's silent
+function stopShell() {
+    playToken++;
+    if (!playing) return;
+    const p = playing, now = audioCtx.currentTime, from = fadeOf(p, now);
+    playing = null;
+    p.stopAt = now - FADE * (1 - from);          // so the fade carries on from where it is now
+    const g = p.gain.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(from * p.holder.userData.volume, now);
+    g.linearRampToValueAtTime(0, now + FADE * from);
+    p.src.stop(now + FADE * from + 0.05);
+}
+
+// done: forget the player and (if asked) put its shell back to its resting shape
+function finish(p, restore) {
+    p.src.onended = null;
+    if (restore === false) {             // cut short: a very quick fade so it doesn't click
+        const now = audioCtx.currentTime, g = p.gain.gain;
+        g.cancelScheduledValues(now);
+        g.setValueAtTime(g.value, now);
+        g.linearRampToValueAtTime(0, now + 0.05);
+        try { p.src.stop(now + 0.06); } catch {}
+    }
+    players = players.filter(q => q !== p);
+    if (playing === p) playing = null;
+    if (!restore) return;
+    p.holder.userData.mesh.material.userData.swell.uAmount.value = 0;   // back to its resting shape
+}
+
+function updateShellAudio(dt, time) {
+    // which shell (if any) is in the middle of the screen?
+    let target = null;
+    lookHit = null;
+    if (held) target = held;           // a shell you're carrying counts as looked at, so it plays while you hold it
+    else if (controls.isLocked && !talking && shells.length) {
+        shellRay.setFromCamera(screenCentre, camera);
+        lookHit = shellRay.intersectObjects(shells.map(h => h.userData.hitbox))[0] ?? null;
+        if (lookHit) target = lookHit.object.userData.holder;
+    }
+    if (target !== gazed) { gazed = target; gazeTime = 0; }
+    if (gazed && gazed !== playing?.holder && !gazed.userData.failed) {
+        gazeTime += dt;
+        if (gazeTime >= LISTEN_AFTER) { gazeTime = -Infinity; playShell(gazed); }   // once per look
+    }
+
+    // looked away from the playing shell for long enough: ease it out
+    if (playing) {
+        awayTime = target === playing.holder ? 0 : awayTime + dt;
+        if (awayTime >= STOP_AFTER) { awayTime = 0; stopShell(); }
+    }
+
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    for (const p of players) {
+        // how loud the recording is right now (0–1); rise quickly, settle slowly
+        const d = p.holder.userData;
+        const f = Math.floor((now - p.startedAt) * d.envRate);
+        const loud = d.envelope[Math.min(d.envelope.length - 1, max(0, f))];
+        p.level += (loud - p.level) * (loud > p.level ? 0.5 : 0.12);
+        // the swelling itself runs on the graphics card (swellMaterial); just tell it how much
+        const swell = d.mesh.material.userData.swell;
+        swell.uAmount.value = REACT * p.level * fadeOf(p, now);   // eased in and out with the sound
+        swell.uTime.value = time;                                  // moves the gentle ripple (WOBBLE = how much)
+    }
+}
+
+// ---- CARRYING SHELLS -------------------------------------------------------
+// Look at a shell within REACH, hold the left mouse button to pick it up, walk around with it,
+// and let go to drop it straight down onto the sand below where you're holding it.
+const REACH = 3;                                     // metres
+const HOLD_AT = new THREE.Vector3(0.3, -0.45, -2.5); // where it's carried: right, down, ahead of your eyes
+let held = null, lookHit = null;
+const heldTurn = new THREE.Quaternion();             // its rotation relative to your view, kept while carrying
+
+function pickUp(holder) {
+    held = holder;
+    const { mound, stain } = holder.userData;
+    raiseSand(mound.x, mound.z, mound.r, -mound.h);  // flatten the sand it had piled up
+    scene.remove(stain);
+    stain.geometry.dispose();
+    stain.material.map.dispose();
+    stain.material.dispose();
+    heldTurn.copy(camera.quaternion).invert().multiply(holder.quaternion);
+}
+
+function putDown() {
+    const holder = held;
+    held = null;
+    settleShell(holder, holder.position.x, holder.position.z);   // straight down from where you're holding it
+}
+
+addEventListener('mousedown', e => {
+    if (e.button !== 0 || !controls.isLocked || talking || held) return;
+    if (lookHit && lookHit.distance <= REACH) pickUp(lookHit.object.userData.holder);
+});
+addEventListener('mouseup', e => { if (e.button === 0 && held) putDown(); });
+
+function updateCarry() {
+    if (held && (!controls.isLocked || talking)) putDown();   // paused or talking: put it down
+    if (held) {
+        held.position.copy(HOLD_AT).applyQuaternion(camera.quaternion).add(camera.position);
+        held.position.y = max(held.position.y, height(held.position.x, held.position.z) + 0.3 * held.userData.size);  // not into the sand
+        held.quaternion.copy(camera.quaternion).multiply(heldTurn);
+    } else if (!lookingAtCube && lookHit && lookHit.distance <= REACH) {
+        prompt.textContent = 'Hold click to pick up';
+        prompt.style.display = 'block';
+    }
+    if (lookingAtCube) prompt.textContent = 'Press E to talk';
+    // bigger crosshair while it's on something you can use (or you're carrying a shell)
+    crosshair.classList.toggle('active', lookingAtCube || !!held || (!!lookHit && lookHit.distance <= REACH));
+}
+
+// ---- BACKGROUND MUSIC -------------------------------------------------------
+// Loops MUSIC_FILE quietly in the background. Browsers only allow sound after you interact,
+// so it starts the first time you click in to walk. While a shell is playing, the music dips
+// so you can hear the shell.
+const MUSIC_FILE = './references/ebb.mp3';    // put your track next to beach.html (mp3, wav, ogg or m4a)
+const MUSIC_VOLUME = 0.3;           // 0–1
+const MUSIC_UNDER_SHELL = 0.1;       // music volume while a shell plays, as a share of MUSIC_VOLUME
+const music = new Audio(MUSIC_FILE);
+music.loop = true;
+music.volume = 0;
+music.addEventListener('error', () => console.warn('no background music found at', MUSIC_FILE));
+
+// water lapping on the shore, looping underneath the music
+const WATER_FILE = './references/Water Lapping Sound Effect - SFX BOX.mp3';
+const WATER_VOLUME = 0.1;          // 0–1
+const waterSound = new Audio(WATER_FILE);
+waterSound.loop = true;
+waterSound.volume = 0;
+waterSound.addEventListener('error', () => console.warn('no water sound found at', WATER_FILE));
+
+controls.addEventListener('lock', () => {
+    if (music.paused) music.play().catch(() => {});
+    if (waterSound.paused) waterSound.play().catch(() => {});
+});
+
+// 1 at the waterline, fading to WATER_FAR when you're WATER_FADE metres or more up the beach.
+// Steps toward the sea (+z) from where you stand until the sand dips under the current water level
+// (which rises and falls with the tide, so the lapping swells a little as the wash comes in).
+const WATER_FADE = 25;               // metres from the water at which it's quietest
+const WATER_FAR = 0.2;               // how quiet it gets there, as a share of WATER_VOLUME
+function nearWater() {
+    const { x, z } = camera.position, level = SEA + TIDE * sin(clock.elapsedTime * 0.8);
+    let dist = 0;
+    while (dist < WATER_FADE && height(x, z + dist) > level) dist += 0.5;
+    return WATER_FAR + (1 - WATER_FAR) * (1 - smoothstep(dist, 1, WATER_FADE));
+}
+
+function updateMusic(dt) {
+    const target = MUSIC_VOLUME * (playing ? MUSIC_UNDER_SHELL : 1);
+    music.volume += (target - music.volume) * Math.min(1, dt * 1.5);   // glide, so it fades in and dips smoothly
+    const waterTarget = WATER_VOLUME * nearWater() * (playing ? 0.2 : 1);   // quieter away from the water            // the water dips a little less than the music
+    waterSound.volume += (waterTarget - waterSound.volume) * Math.min(1, dt * 1.5);
 }
 
 // ---- LOOP ------------------------------------------------------------------
@@ -587,14 +1023,24 @@ renderer.setAnimationLoop(() => {
     updateWater(clock.elapsedTime);
     updateCube(clock.elapsedTime);
     checkLook();
-    sky.position.copy(camera.position);
-    renderer.render(scene, camera);
+    updateShellAudio(dt, clock.elapsedTime);
+    updateCarry();
+    updateMusic(dt);
+    // Parallax: the sky slides a little against your walking, as if it were closer than infinitely far.
+    // 0 = locked to you (no parallax), 1 = a real sphere 500 m away, higher = more movement.
+    const SKY_PARALLAX = 4;
+    sky.position.set(camera.position.x * (1 - SKY_PARALLAX), camera.position.y, camera.position.z * (1 - SKY_PARALLAX));
+    sky.rotation.y = clock.elapsedTime * 0.003;   // slow drift, like clouds moving (0 to turn off)
+    updateSunDisc();
+    if (painterly) painter.render(scene, camera);
+    else renderer.render(scene, camera);
 });
 
 addEventListener('resize', () => {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
+    painter.setSize(innerWidth, innerHeight);
 });
 </script>
 </body>

@@ -118,7 +118,10 @@ const clamp01  = x => Math.min(1, Math.max(0, x));
 const norm     = (x, lo, hi) => clamp01((x - lo) / (hi - lo));
 const lognorm  = (x, lo, hi) => norm(Math.log(x), Math.log(lo), Math.log(hi));   // for Hz, loudness, tiny shares
 const lerp     = (a, b, t) => a + (b - a) * t;
-const push     = t => clamp01(0.5 + (t - 0.5) * 1.4);   // exaggerate differences so shells spread out more
+// exaggerate differences so shells spread out more. pushK is set per sound in featuresToShell():
+// quieter recordings get a stronger push (their differences are smaller, so they need more help)
+let pushK = 1.7;
+const push     = t => clamp01(0.5 + (t - 0.5) * pushK);
 
 // Each type: its prototype sound (4 qualities), the presets it is based on, and parameter ranges
 // read off those presets (radius = 100). size = opening width / radius, aspect = opening height / width.
@@ -134,22 +137,29 @@ const TYPES = {
            Alpha: [82, 86],   Beta: [2, 42],  phi: [-56, 70],  mu: [0, 10], Omega: [0, 30],  size: [0.2, 0.85],  aspect: [0.35, 1.75] },
   coil:  { proto: [0.75, 0.55, 0.30, 0.90], like: 'Nautilus, Ammonite, Argonaut, Planorbis',
            Alpha: [80, 84],   Beta: [85, 90], phi: [0, 20],    mu: [0, 1],  Omega: [0, 5],   size: [0.4, 1],     aspect: [0.75, 1.8] },
+  // gen_shell's Default preset (Alpha 84, Beta 10, phi 30, opening 45 x 35 at radius 90), for in-between sounds
+  // Alpha and Beta get wide ranges and two features each (see Step 4), so default shells vary a lot
+  default: { proto: [0.50, 0.50, 0.50, 0.50], like: 'gen_shell Default',
+           Alpha: [80, 88],   Beta: [3, 40],  phi: [20, 40],   mu: [0, 3],  Omega: [-2, 2],  size: [0.4, 0.6],   aspect: [0.65, 0.9] },
 };
 
 function featuresToShell(f) {
-  // Step 1: 0–1 versions of each feature (ranges from the sound files copy recordings)
+  // Step 1: 0–1 versions of each feature. Ranges were measured on all 24 recordings in "sound files copy"
+  // (2026-12-08) using the 10th and 90th percentile instead of min and max, so a few extreme files
+  // don't squash everyone else into the middle. Sounds beyond a range just count as 0 or 1.
   const s = {
-    loud:   lognorm(f.loudness, 0.002, 0.22),
-    tonal:  norm(f.tonality, 0.74, 0.98),
-    band:   lognorm(f.bandwidth, 1400, 5000),
-    relDyn: norm(f.dynamics / (f.loudness || 1), 0.45, 1.3),
-    peak:   norm(f.peakToMean, 2.2, 6.5),
-    events: norm(f.eventfulness, 0.01, 0.17),
-    noise:  lognorm(f.noisiness, 0.004, 0.036),
-    high:   lognorm(f.highShare, 0.00008, 0.022),
-    low:    norm(f.lowShare, 0.62, 1),
-    flick:  norm(f.brightVar, 0.26, 1.15),
+    loud:   lognorm(f.loudness, 0.0047, 0.105),
+    tonal:  norm(f.tonality, 0.858, 0.948),
+    band:   lognorm(f.bandwidth, 2100, 4780),
+    relDyn: norm(f.dynamics / (f.loudness || 1), 0.64, 1.23),
+    peak:   norm(f.peakToMean, 3.12, 5.92),
+    events: norm(f.eventfulness, 0.0088, 0.0865),
+    noise:  lognorm(f.noisiness, 0.0053, 0.073),
+    high:   lognorm(f.highShare, 0.00073, 0.069),
+    low:    norm(f.lowShare, 0.636, 0.983),
+    flick:  norm(f.brightVar, 0.284, 0.939),
   };
+  pushK = lerp(2.2, 1.3, s.loud);   // quietest sounds: strong push; loudest: gentle push
 
   // Step 2: four qualities (each is the average of features that rise and fall together)
   const q = {
@@ -169,10 +179,12 @@ function featuresToShell(f) {
   // Step 4: shape, using the type's ranges
   const radius = 100;
   const ea = radius * at(T.size, s.loud);   // louder = bigger opening
+  // default shells: growth also follows peakiness, cone width also follows how eventful it is
+  const isDefault = type === 'default';
   const shell = {
     radius,
-    Alpha: at(T.Alpha, 1 - s.relDyn),       // jumpier = faster growth / more flare
-    Beta:  at(T.Beta, s.band),              // wider band = wider cone
+    Alpha: at(T.Alpha, isDefault ? 1 - (s.relDyn + s.peak) / 2 : 1 - s.relDyn),   // jumpier = faster growth / more flare
+    Beta:  at(T.Beta, isDefault ? (s.band + s.events) / 2 : s.band),              // wider band = wider cone
     phi:   at(T.phi, s.events),             // tilt of the opening
     mu:    at(T.mu, s.noise),               // noisier = more twisted opening
     Omega: at(T.Omega, s.flick),            // changing timbre = opening turned further
@@ -192,20 +204,28 @@ function bumps(q, s, ea) {
     return { N, W1: lerp(45, 15, push(q.hiss)), W2: (360 / N) * 0.25, L: ea * lerp(0.3, 0.8, push(q.spiky)), P: lerp(-90, 90, push(s.tonal)) };
   }
   if (q.hiss > 0.55) {
-    // hiss = many thin ribs all the way around (like Wentletrap)
+    // hiss = many thin ribs (like Wentletrap). W1 = how far round the opening they reach:
+    // noisy/unpitched = short ridges on one side, pitched/tonal = longer ridges reaching further round
     const N = Math.round(lerp(14, 36, push(q.hiss)));
-    return { N, W1: 3000, W2: (360 / N) * 0.2, L: ea * lerp(0.06, 0.18, push(s.loud)), P: 0 };
+    return { N, W1: lerp(60, 160, push(s.tonal)), W2: (360 / N) * 0.2, L: ea * lerp(0.06, 0.18, push(s.loud)), P: 0 };
   }
   if (q.flicker > 0.45) {
     // changing timbre = a few broad swellings (like the varices on a murex)
     const N = Math.round(lerp(3, 7, push(q.flicker)));
-    return { N, W1: lerp(90, 200, push(s.band)), W2: (360 / N) * 0.35, L: ea * lerp(0.15, 0.35, push(q.flicker)), P: lerp(-60, 60, push(s.events)) };
+    return { N, W1: lerp(90, 160, push(s.band)), W2: (360 / N) * 0.35, L: ea * lerp(0.15, 0.35, push(q.flicker)), P: lerp(-60, 60, push(s.events)) };
   }
   return { N: 0, W1: 0, W2: 0, L: 0, P: 0 };   // calm, even sound = smooth shell
 }
 
 // ---- PAGE ------------------------------------------------------------------
 const status = document.getElementById('status');
+
+// the shell page plays the recording when you click the shell. If it (re)loads after a file was picked,
+// it says 'shell-ready' and gets the recording again.
+let lastFile = null;
+const sendRecording = () => lastFile && document.getElementById('shell').contentWindow
+  .postMessage({ type: 'recording', file: lastFile }, location.origin === 'null' ? '*' : location.origin);
+window.addEventListener('message', e => { if (e.data?.type === 'shell-ready') sendRecording(); });
 
 document.getElementById('file').addEventListener('change', async e => {
   const file = e.target.files[0];
@@ -219,6 +239,9 @@ document.getElementById('file').addEventListener('change', async e => {
     const hash = new URLSearchParams();
     for (const key in shell) hash.set(key, shell[key].toFixed(2));
     document.getElementById('shell').src = 'gen_shell.html#' + hash;
+    // hand the recording to the shell page too, so clicking the shell plays it
+    lastFile = file;
+    sendRecording();
 
     const show = (label, obj) => label + ': ' + JSON.stringify(obj, (k, v) => (typeof v === 'number' ? +v.toFixed(3) : v), 2);
     document.getElementById('details').textContent = [

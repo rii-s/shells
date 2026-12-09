@@ -11,11 +11,14 @@
             #sliders span { width: 50px; }
             #sliders input[type="number"] { width: 50px; }
             #presets { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 4px; }
+            #playHint { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px;
+                        background: rgba(0, 0, 0, 0.5); color: white; font: 13px sans-serif; pointer-events: none; display: none; }
         </style>
     </head>
     <body>
         <div id="sliders"></div>
         <div id="presets"></div>
+        <div id="playHint"></div>
 
         <script type="importmap">
         {
@@ -260,6 +263,168 @@
                 return [x, y, z];
             }
 
+            // AUDIO-REACTIVE SURFACE
+            // audio_shell.html sends the recording here (postMessage). Click the shell to play it; the surface
+            // ripples with the sound while the shape stays put: each point only moves outward from the middle
+            // of its own ring, by at most REACT x that ring's thickness. How far it moves follows the
+            // recording's loudness, measured against the recording itself (its quiet parts = still, its loud parts = full).
+            const REACT = 0.18;          // how strongly the surface moves (0.18 = up to 18% of the tube's thickness)
+            const WOBBLE = 0.15;         // how much the ripple varies the swelling (0 = even swell; it used to be 0.45)
+            const STEP_S = deg(5);       // points around each ring, as in buildShell
+            let recording = null;        // the File sent by audio_shell.html
+            let audioCtx = null, buffer = null, bufferFor = null, source = null, loading = false;
+            let envelope = null, envRate = 1, startedAt = 0, level = 0;   // loudness over time (0–1), and right now
+            const base = {};             // the shell at rest, saved after every build
+
+            const playHint = document.getElementById('playHint');
+            function showHint(text) { playHint.textContent = text; playHint.style.display = text ? 'block' : 'none'; }
+
+            // remember the resting shape, and for each point: which way is outward, how thick its ring is,
+            // where it is along the spiral (u: 0 = tip, 1 = opening) and around the ring (s)
+            function captureBase() {
+                const pos = shell.geometry.attributes.position, a = pos.array;
+                const ringSize = Math.round(2 * PI / STEP_S) + 1;
+                const rings = pos.count / ringSize;
+                base.pos = a.slice();
+                base.dir = new Float32Array(a.length);
+                base.size = new Float32Array(pos.count);
+                base.u = new Float32Array(pos.count);
+                base.s = new Float32Array(pos.count);
+                for (let i = 0; i < rings; i++) {
+                    let cx = 0, cy = 0, cz = 0;
+                    for (let j = 0; j < ringSize; j++) { const k = 3 * (i * ringSize + j); cx += a[k]; cy += a[k + 1]; cz += a[k + 2]; }
+                    cx /= ringSize; cy /= ringSize; cz /= ringSize;
+                    for (let j = 0; j < ringSize; j++) {
+                        const v = i * ringSize + j, k = 3 * v;
+                        const dx = a[k] - cx, dy = a[k + 1] - cy, dz = a[k + 2] - cz, d = Math.hypot(dx, dy, dz) || 1;
+                        base.dir[k] = dx / d; base.dir[k + 1] = dy / d; base.dir[k + 2] = dz / d;
+                        base.size[v] = d;
+                        base.u[v] = rings > 1 ? i / (rings - 1) : 1;
+                        base.s[v] = j * STEP_S;
+                    }
+                }
+            }
+
+            // loudness of the recording over time, in steps of HOP samples, scaled to 0–1 against itself:
+            // its quietest 10% count as 0 and its loudest 5% as 1, so a few spikes don't set the scale.
+            // Measured in decibels, which follows how loud it sounds rather than the raw signal.
+            const HOP = 1024;
+            // Volume: every recording is turned DOWN (never up) so its loud parts sit at about LOUDEST_DB,
+            // and everything then goes through a limiter that squashes any sudden peaks above LIMIT_DB.
+            const LOUDEST_DB = -24;        // lower = quieter overall
+            const LIMIT_DB = -18;          // nothing gets much louder than this
+            let limiter = null;
+            function output() {
+                if (!limiter) {
+                    limiter = audioCtx.createDynamicsCompressor();
+                    limiter.threshold.value = LIMIT_DB;
+                    limiter.knee.value = 0;
+                    limiter.ratio.value = 20;
+                    limiter.attack.value = 0.003;
+                    limiter.release.value = 0.25;
+                    limiter.connect(audioCtx.destination);
+                }
+                return limiter;
+            }
+            let volume = 1;              // this recording's turn-down, set in makeEnvelope
+            function makeEnvelope(buf) {
+                const n = Math.max(1, Math.floor(buf.length / HOP));
+                const env = new Float32Array(n);
+                for (let c = 0; c < buf.numberOfChannels; c++) {
+                    const d = buf.getChannelData(c);
+                    for (let f = 0; f < n; f++) {
+                        let sum = 0;
+                        for (let i = f * HOP; i < Math.min(d.length, (f + 1) * HOP); i++) sum += d[i] * d[i];
+                        env[f] += sum / HOP / buf.numberOfChannels;
+                    }
+                }
+                for (let f = 0; f < n; f++) env[f] = 10 * Math.log10(env[f] + 1e-12);   // mean square -> dB
+                const sorted = Array.from(env).sort((x, y) => x - y);
+                const lo = sorted[Math.floor(0.1 * (n - 1))], hi = sorted[Math.floor(0.95 * (n - 1))];
+                for (let f = 0; f < n; f++) env[f] = Math.min(1, Math.max(0, (env[f] - lo) / ((hi - lo) || 1)));
+                envRate = buf.sampleRate / HOP;
+                volume = Math.min(1, 10 ** ((LOUDEST_DB - hi) / 20));   // turn loud recordings down to LOUDEST_DB
+                return env;
+            }
+
+            function react(time) {
+                // how loud the recording is right now (0–1, relative to itself); rise quickly, settle slowly
+                const f = Math.floor((audioCtx.currentTime - startedAt) * envRate);
+                const target = envelope[Math.min(envelope.length - 1, Math.max(0, f))];
+                level += (target - level) * (target > level ? 0.5 : 0.12);
+
+                const pos = shell.geometry.attributes.position, a = pos.array;
+                for (let v = 0; v < pos.count; v++) {
+                    // a gentle ripple running slowly around the rings and along the spiral (WOBBLE = how much)
+                    const ripple = 1 - WOBBLE + WOBBLE * sin(6 * base.s[v] - 3 * time + 25 * base.u[v]);
+                    const d = base.size[v] * REACT * level * ripple;
+                    const k = 3 * v;
+                    a[k] = base.pos[k] + base.dir[k] * d;
+                    a[k + 1] = base.pos[k + 1] + base.dir[k + 1] * d;
+                    a[k + 2] = base.pos[k + 2] + base.dir[k + 2] * d;
+                }
+                pos.needsUpdate = true;
+                shell.geometry.computeVertexNormals();
+            }
+
+            function restore() {
+                const pos = shell.geometry.attributes.position;
+                if (!base.pos || base.pos.length !== pos.array.length) return;
+                pos.array.set(base.pos);
+                pos.needsUpdate = true;
+                shell.geometry.computeVertexNormals();
+            }
+
+            function stopPlaying() {
+                if (source) { const s = source; source = null; s.onended = null; s.stop(); }
+                restore();
+                showHint(recording ? 'Click the shell to play its recording' : '');
+            }
+
+            async function togglePlay() {
+                if (!recording || loading) return;
+                if (source) { stopPlaying(); return; }
+                audioCtx ??= new AudioContext();
+                if (bufferFor !== recording) {
+                    loading = true;
+                    showHint('Loading…');
+                    try { buffer = await audioCtx.decodeAudioData(await recording.arrayBuffer()); envelope = makeEnvelope(buffer); bufferFor = recording; }
+                    catch (err) { loading = false; showHint("Couldn't play this recording"); return; }
+                    loading = false;
+                }
+                await audioCtx.resume();
+                const s = audioCtx.createBufferSource();
+                s.buffer = buffer;
+                const gain = audioCtx.createGain();
+                gain.gain.value = volume;
+                s.connect(gain).connect(output());
+                s.onended = () => { if (source === s) stopPlaying(); };
+                source = s;
+                level = 0;
+                startedAt = audioCtx.currentTime;
+                s.start(startedAt);
+                showHint('Playing — click the shell to stop');
+            }
+
+            // a click (not a drag to orbit) on the shell itself plays or stops the recording
+            const raycaster = new THREE.Raycaster();
+            let downX = 0, downY = 0;
+            renderer.domElement.addEventListener('pointerdown', e => { downX = e.clientX; downY = e.clientY; });
+            renderer.domElement.addEventListener('pointerup', e => {
+                if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+                const ndc = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+                raycaster.setFromCamera(ndc, camera);
+                if (raycaster.intersectObject(shell).length) togglePlay();
+            });
+
+            window.addEventListener('message', e => {
+                if (e.origin !== location.origin || e.data?.type !== 'recording') return;
+                stopPlaying();
+                recording = e.data.file;
+                showHint('Click the shell to play its recording');
+            });
+            if (window.parent !== window) window.parent.postMessage({ type: 'shell-ready' }, location.origin === 'null' ? '*' : location.origin);
+
             // BUILD (runs on load and whenever a slider moves)
 
             function buildShell() {
@@ -307,6 +472,7 @@
 
                 shell.geometry.dispose();
                 shell.geometry = geometry;
+                captureBase();   // the new resting shape for the audio ripples
             }
 
             buildShell();
@@ -405,6 +571,7 @@
             });
 
             renderer.setAnimationLoop(() => {
+                if (source) react(performance.now() / 1000);
                 renderer.render(scene, camera);
             });
         </script>
