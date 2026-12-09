@@ -37,7 +37,7 @@ export const canStand = (x, z) => height(x, z) < 1.6 && z < 20 && solid.every(r 
 export function walk(dt) {
     const p = camera.position, oldX = p.x, oldZ = p.z;
     if (controls.isLocked) {
-        const speed = (keys.ShiftLeft || keys.ShiftRight ? 8 : 5) * dt;
+        const speed = (keys.ShiftLeft || keys.ShiftRight ? 6 : 3) * dt;
         controls.moveForward(((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0)) * speed);
         controls.moveRight(((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * speed);
     }
