@@ -9,7 +9,7 @@ const { hypot } = Math;
 
 // ---- WALKING ---------------------------------------------------------------
 export const controls = new PointerLockControls(camera, document.body);
-controls.pointerSpeed = 4;
+controls.pointerSpeed = 3;
 // click anywhere on the scene to walk (and after Esc, to carry on)
 renderer.domElement.addEventListener('click', () => { if (!state.menuState) controls.lock(); });
 const crosshair = document.getElementById('crosshair');
@@ -37,7 +37,7 @@ export const canStand = (x, z) => height(x, z) < 1.6 && z < 20 && solid.every(r 
 export function walk(dt) {
     const p = camera.position, oldX = p.x, oldZ = p.z;
     if (controls.isLocked) {
-        const speed = (keys.ShiftLeft || keys.ShiftRight ? 15 : 10) * dt;
+        const speed = (keys.ShiftLeft || keys.ShiftRight ? 8 : 5) * dt;
         controls.moveForward(((keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0)) * speed);
         controls.moveRight(((keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0)) * speed);
     }
