@@ -4,33 +4,21 @@
     <meta charset="utf-8">
     <title>Beach</title>
     <style>
-        body { margin: 0; overflow: hidden; font-family: sans-serif; }
-        #hint {
-            position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-            background: rgba(0, 0, 0, 0.25); color: white; font-size: 22px; text-align: center; cursor: pointer;
-        }
+        body { margin: 0; overflow: hidden; font-family: times-new-roman; }
         #crosshair {
-            position: fixed; left: 50%; top: 50%; width: 32px; height: 32px;
+            position: fixed; left: 50%; top: 50%; width: 32px; height: 32px; margin: -16px;
             background: url('references/crosshair_blur.png') center / contain no-repeat; pointer-events: none; display: none;
             transition: transform 0.15s ease-out;
         }
         #crosshair.active { transform: scale(1.25); }   /* looking at something you can use */
+        #toast {
+            position: fixed; left: 50%; top: 14%; transform: translateX(-50%); color: white; font-size: 20px;
+            text-shadow: 0 1px 8px rgba(0, 0, 0, 0.3); pointer-events: none; opacity: 0; transition: opacity 0.6s;
+        }
         #prompt {
-            position: fixed; left: 50%; top: 56%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px;
-            background: rgba(0, 0, 0, 0.45); color: white; font-size: 16px; pointer-events: none; display: none;
+            position: fixed; left: 50%; top: 53%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px;
+            color: white; font-size: 15px; pointer-events: none; display: none;
         }
-        #talk {
-            position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); box-sizing: border-box;
-            width: min(520px, calc(100% - 32px)); padding: 18px 20px; border-radius: 16px;
-            background: #fffaf0; color: #3a2a1a; font-size: 18px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); display: none;
-        }
-        #talk button {
-            font: inherit; padding: 6px 18px; margin: 12px 8px 0 0; border: 0; border-radius: 999px;
-            background: #ffb347; color: #3a2a1a; cursor: pointer;
-        }
-        #drop { margin-top: 12px; padding: 20px; border: 2px dashed #d0a060; border-radius: 12px; text-align: center; font-size: 15px; }
-        #drop.over { background: #ffe9c4; }
-        #files { margin: 8px 0 0; padding: 0; list-style: none; font-size: 14px; }
     </style>
     <script src="https://cdn.jsdelivr.net/npm/meyda@5.6.3/dist/web/meyda.min.js"></script>
     <script type="importmap">
@@ -43,21 +31,18 @@
     </script>
 </head>
 <body>
-<div id="hint">Click to walk<br><small>WASD move · mouse look · Shift run · E talk · P paint on/off · C crosshair · hold click to carry a shell · Esc stop</small></div>
 <div id="crosshair"></div>
-<div id="prompt">Press E to talk</div>
-<div id="talk">
-    <div id="talkText"></div>
-    <div id="drop" hidden>Drag and drop .wav files here<ul id="files"></ul></div>
-    <div id="talkButtons"></div>
-</div>
-
+<div id="prompt"></div>
+<div id="toast"></div>
 <script type="module">
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { makeShellGeometry } from './shell.js';
 import { extractFeatures, featuresToShell } from './audio.js';
 import { Painterly } from './painterly.js';
+import { ShellMenu } from './menu.js';
+import { DESCRIPTIONS } from './descriptions.js';
 
 const { sin, max, abs, hypot } = Math;
 const { smoothstep } = THREE.MathUtils;
@@ -412,31 +397,28 @@ function updateWater(t) {
 
 // ---- WALKING ---------------------------------------------------------------
 const controls = new PointerLockControls(camera, document.body);
-const hint = document.getElementById('hint');
 controls.pointerSpeed = 4;
-hint.addEventListener('click', () => controls.lock());
+// click anywhere on the scene to walk (and after Esc, to carry on)
+renderer.domElement.addEventListener('click', () => { if (!menuState) controls.lock(); });
 const crosshair = document.getElementById('crosshair');
 let showCrosshair = true;   // C turns it on/off
 controls.addEventListener('lock', () => {
-    hint.style.display = 'none';
     crosshair.style.display = showCrosshair ? 'block' : 'none';
 });
 controls.addEventListener('unlock', () => {
     crosshair.style.display = 'none';
-    if (!talking) hint.style.display = 'flex';   // the talk box takes over the screen while talking
 });
 
 const keys = {};
 addEventListener('keydown', e => {
     keys[e.code] = true;
-    if (e.code === 'KeyE' && lookingAtCube) startTalk();
-    if (e.code === 'KeyP' && !talking) painterly = !painterly;   // compare with and without the paint effect
+    if (e.code === 'KeyE' && lookingAtChair) openMenu();
+    if (e.code === 'Escape' && menuState === 'open') closeMenu();
+    if (e.code === 'KeyP') painterly = !painterly;   // compare with and without the paint effect
     if (e.code === 'KeyC' && controls.isLocked) {
         showCrosshair = !showCrosshair;
         crosshair.style.display = showCrosshair ? 'block' : 'none';
     }
-    if (e.code === 'Enter' && stage === 'drop') finishTalk();
-    if (e.code === 'Escape' && talking && stage !== 'busy') endTalk();
 });
 addEventListener('keyup', e => (keys[e.code] = false));
 
@@ -458,112 +440,40 @@ function walk(dt) {
     p.y = height(p.x, p.z) + EYE;               // follow the sand
 }
 
-// ---- THE CUBE: a stand-in character floating in the water -------------------
-const cube = new THREE.Mesh(
-    new THREE.BoxGeometry(0.8, 0.8, 0.8),
-    new THREE.MeshStandardMaterial({ color: PEACH, flatShading: true })
-);
-cube.position.set(2, 0, 13);   // just past where you can wade to
-cube.castShadow = true;
-scene.add(cube);
+// ---- THE CHAIR: floating in the water; press E at it for the menu -----------
+// "Metal Folding Chair" by 3leggedmagpie on Sketchfab (references/chair.gltf + scene.bin),
+// painted the same flat peach as the cube it replaces.
+const CHAIR_HEIGHT = 2;      // metres
+const chair = new THREE.Group();
+chair.position.set(2, -20, 13);  // just past where you can wade to
+chair.rotation.y = Math.PI;
+scene.add(chair);
+new GLTFLoader().load('./references/chair.gltf', gltf => {
+    const model = gltf.scene;
+    const material = new THREE.MeshStandardMaterial({ color: PEACH, flatShading: true });
+    model.traverse(o => { if (o.isMesh) { o.material = material; o.castShadow = true; } });
+    // size it, stand it on its feet, and centre it
+    const box = new THREE.Box3().setFromObject(model);
+    model.scale.multiplyScalar(CHAIR_HEIGHT / (box.max.y - box.min.y));
+    box.setFromObject(model);
+    model.position.sub(new THREE.Vector3((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2));
+    chair.add(model);
+    // an invisible box around it for looking at (the chair model itself is hard to hit-test)
+    const size = box.getSize(new THREE.Vector3());
+    const hitbox = new THREE.Mesh(new THREE.BoxGeometry(size.x, size.y, size.z), new THREE.MeshBasicMaterial());
+    hitbox.position.y = size.y / 2;
+    hitbox.visible = false;
+    chair.add(hitbox);
+}, undefined, err => console.warn("couldn't load the chair", err));
 
-function updateCube(t) {      // bob with the waves
-    cube.position.y = SEA + TIDE * sin(t * 0.8) + 0.25 + 0.05 * sin(t * 2.1);
-    cube.rotation.set(0.08 * sin(t * 1.3), t * 0.2, 0.08 * sin(t * 1.7));
+function updateChair(t) {      // bob with the waves, legs in the water
+    chair.position.y = SEA + 0.8 * TIDE * sin(t * 0.8) - 0.6 + 0.03 * sin(t * 2.1);   // lower in the water, bobbing a little less
+    chair.rotation.set(0.08 * sin(t * 1.3), Math.PI, 0.08 * sin(t * 1.7));   // rocks with the waves, without turning round
 }
 
-// Are you close to the cube and looking at it? (a ray from the middle of the screen)
-const lookRay = new THREE.Raycaster();
-lookRay.far = 4;
+// what's in the middle of the screen (for looking at shells), and the hint shown there
 const screenCentre = new THREE.Vector2(0, 0);
-let lookingAtCube = false;
 const prompt = document.getElementById('prompt');
-function checkLook() {
-    lookRay.setFromCamera(screenCentre, camera);
-    lookingAtCube = controls.isLocked && lookRay.intersectObject(cube).length > 0;
-    prompt.style.display = lookingAtCube ? 'block' : 'none';
-}
-
-// ---- TALKING ---------------------------------------------------------------
-// stage: null (not asking for files), 'drop' (waiting for .wav files), 'busy' (making shells)
-const talkBox = document.getElementById('talk');
-const talkText = document.getElementById('talkText');
-const talkButtons = document.getElementById('talkButtons');
-const drop = document.getElementById('drop');
-const fileList = document.getElementById('files');
-let talking = false, stage = null, wavs = [];
-
-// show a line of text and some buttons: [[label, onClick], ...]
-function say(text, buttons = []) {
-    talkText.textContent = text;
-    talkButtons.replaceChildren(...buttons.map(([label, onClick]) => {
-        const b = document.createElement('button');
-        b.textContent = label;
-        b.onclick = onClick;
-        return b;
-    }));
-}
-
-function startTalk() {
-    talking = true;
-    stopShell();                       // no shell playing over the conversation
-    controls.unlock();                 // free the mouse for the buttons and drag and drop
-    talkBox.style.display = 'block';
-    drop.hidden = true;
-    say('Hi! Do you want to tell me about your day?', [['Yes', askForSounds], ['No', endTalk]]);
-}
-
-function askForSounds() {
-    stage = 'drop';
-    wavs = [];
-    fileList.replaceChildren();
-    drop.hidden = false;
-    say('Drop in the sounds of your day. Press Enter when you are done.', [['Done', finishTalk], ['Never mind', endTalk]]);
-}
-
-async function finishTalk() {
-    if (stage !== 'drop' || !wavs.length) return;
-    stage = 'busy';
-    drop.hidden = true;
-    say('Listening…');
-    let made = 0;
-    for (const file of wavs) {
-        try {
-            addShell(await extractFeatures(file), file);
-            made++;
-        } catch (err) {
-            console.warn(file.name, err);
-        }
-    }
-    stage = null;
-    say(made ? `Thank you for telling me. I left ${made === 1 ? 'something' : made + ' things'} on the beach for you.`
-             : "Sorry, I couldn't hear those files.", [['Bye', endTalk]]);
-}
-
-function endTalk() {
-    talking = false;
-    stage = null;
-    talkBox.style.display = 'none';
-    // go straight back to walking; only show "click to walk" if the browser refuses (e.g. closed with Esc)
-    document.addEventListener('pointerlockerror', () => { if (!talking) hint.style.display = 'flex'; }, { once: true });
-    controls.lock();
-}
-
-// Drag and drop: only .wav files are kept. Stop the browser opening files dropped anywhere else.
-addEventListener('dragover', e => e.preventDefault());
-addEventListener('drop', e => e.preventDefault());
-drop.addEventListener('dragover', () => drop.classList.add('over'));
-drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', e => {
-    drop.classList.remove('over');
-    for (const file of e.dataTransfer.files) {
-        if (!/\.wav$/i.test(file.name)) continue;
-        wavs.push(file);
-        const li = document.createElement('li');
-        li.textContent = '🐚 ' + file.name;
-        fileList.append(li);
-    }
-});
 
 // ---- SHELLS ON THE BEACH ---------------------------------------------------
 const shellMaterial = new THREE.MeshStandardMaterial({ color: PEACH, roughness: 0.7, side: THREE.DoubleSide });
@@ -572,7 +482,10 @@ const shellMaterial = new THREE.MeshStandardMaterial({ color: PEACH, roughness: 
 // The swelling happens on the graphics card: every point moves outward (aDir) by its ring's thickness
 // (aSize) x uAmount, with a gentle ripple. Much faster than moving the points in JavaScript.
 function swellMaterial() {
-    const m = shellMaterial.clone();
+    return makeSwell(shellMaterial.clone());
+}
+// give any material the swelling (also used for the shells in the menu)
+function makeSwell(m) {
     m.userData.swell = { uAmount: { value: 0 }, uTime: { value: 0 }, uWobble: { value: WOBBLE } };
     m.onBeforeCompile = swellShader;
     return m;
@@ -666,7 +579,7 @@ function addShell(features, file) {
     mesh.scale.y = -1;
     mesh.castShadow = mesh.receiveShadow = true;
 
-    // the holder sets size and pose: longest side 0.6–1 m (louder = bigger)
+    // the holder sets size and pose (size below)
     const holder = new THREE.Group();
     holder.add(mesh);
     const dims = geometry.boundingBox.getSize(new THREE.Vector3());
@@ -686,8 +599,13 @@ function addShell(features, file) {
     hitbox.visible = false;
     hitbox.userData.holder = holder;
     mesh.add(hitbox);
-    const size = 0.6 + 0.4 * scaled.loud;
-    holder.scale.setScalar(size / max(dims.x, dims.y, dims.z));
+    // Every shell gets about the same bulk: the average of its length, width and height is SHELL_SIZE.
+    // (Going by the longest side made long thin spires look tiny next to round shells.)
+    // size = its longest side after scaling, used for the sand mound, stain and sinking.
+    const SHELL_SIZE = 0.6;   // metres
+    const scale = SHELL_SIZE / ((dims.x + dims.y + dims.z) / 3);
+    holder.scale.setScalar(scale);
+    const size = scale * max(dims.x, dims.y, dims.z);
     holder.userData = { type, params, file, mesh, size, hitbox };   // file and mesh: for listening to it (see below)
     settleShell(holder, ...shellSpot());
     scene.add(holder);
@@ -750,6 +668,7 @@ const HOP = 1024;              // loudness is measured in steps of this many sam
 // and everything then goes through a limiter that squashes any sudden peaks above LIMIT_DB.
 const LOUDEST_DB = -24;        // lower = quieter overall
 const LIMIT_DB = -18;          // nothing gets much louder than this
+const MENU_LOUDER = 2;         // shells played in the menu are this many times louder (2 = +6 dB, which just reaches LIMIT_DB)
 let limiter = null;
 function output() {
     if (!limiter) {
@@ -820,7 +739,8 @@ function fadeOf(p, now) {
     return Math.max(0, f);
 }
 
-async function playShell(holder) {
+// also: another material that should swell along with it (the shell's copy in the menu)
+async function playShell(holder, also = null) {
     stopShell();
     const token = ++playToken, d = holder.userData;
     try {
@@ -842,16 +762,18 @@ async function playShell(holder) {
     const src = audioCtx.createBufferSource(), gain = audioCtx.createGain();
     src.buffer = d.buffer;
     src.connect(gain).connect(output());
-    const t0 = audioCtx.currentTime, p = { holder, src, gain, startedAt: t0, endsAt: t0 + d.buffer.duration, level: 0, stopAt: null };
+    const t0 = audioCtx.currentTime, p = { holder, src, gain, startedAt: t0, endsAt: t0 + d.buffer.duration, level: 0, stopAt: null,
+                                           materials: [d.mesh.material, also].filter(Boolean),
+                                           volume: d.volume * (also ? MENU_LOUDER : 1) };   // louder when played in the menu
     // volume: ease in from silence, and ease out before the end
     const g = gain.gain;
     g.setValueAtTime(0, t0);
-    g.linearRampToValueAtTime(d.volume, t0 + Math.min(FADE, d.buffer.duration / 2));
+    g.linearRampToValueAtTime(p.volume, t0 + Math.min(FADE, d.buffer.duration / 2));
     if (d.buffer.duration > 2 * FADE) {
-        g.setValueAtTime(d.volume, p.endsAt - FADE);
+        g.setValueAtTime(p.volume, p.endsAt - FADE);
         g.linearRampToValueAtTime(0, p.endsAt);
     }
-    src.onended = () => finish(p, true);
+    src.onended = () => { if (p.stopAt == null) discover(holder); finish(p, true); };   // a recording shorter than DISCOVER_AFTER counts once it ends
     players.push(p);
     playing = p;
     awayTime = 0;
@@ -867,7 +789,7 @@ function stopShell() {
     p.stopAt = now - FADE * (1 - from);          // so the fade carries on from where it is now
     const g = p.gain.gain;
     g.cancelScheduledValues(now);
-    g.setValueAtTime(from * p.holder.userData.volume, now);
+    g.setValueAtTime(from * p.volume, now);
     g.linearRampToValueAtTime(0, now + FADE * from);
     p.src.stop(now + FADE * from + 0.05);
 }
@@ -885,7 +807,7 @@ function finish(p, restore) {
     players = players.filter(q => q !== p);
     if (playing === p) playing = null;
     if (!restore) return;
-    p.holder.userData.mesh.material.userData.swell.uAmount.value = 0;   // back to its resting shape
+    for (const m of p.materials) m.userData.swell.uAmount.value = 0;   // back to its resting shape
 }
 
 function updateShellAudio(dt, time) {
@@ -893,21 +815,23 @@ function updateShellAudio(dt, time) {
     let target = null;
     lookHit = null;
     if (held) target = held;           // a shell you're carrying counts as looked at, so it plays while you hold it
-    else if (controls.isLocked && !talking && shells.length) {
+    else if (controls.isLocked && shells.length) {
         shellRay.setFromCamera(screenCentre, camera);
         lookHit = shellRay.intersectObjects(shells.map(h => h.userData.hitbox))[0] ?? null;
         if (lookHit) target = lookHit.object.userData.holder;
     }
     if (target !== gazed) { gazed = target; gazeTime = 0; }
-    if (gazed && gazed !== playing?.holder && !gazed.userData.failed) {
-        gazeTime += dt;
-        if (gazeTime >= LISTEN_AFTER) { gazeTime = -Infinity; playShell(gazed); }   // once per look
-    }
+    if (!menuState) {                  // (in the menu, shells play when you click them there instead)
+        if (gazed && gazed !== playing?.holder && !gazed.userData.failed) {
+            gazeTime += dt;
+            if (gazeTime >= LISTEN_AFTER) { gazeTime = -Infinity; playShell(gazed); }   // once per look
+        }
 
-    // looked away from the playing shell for long enough: ease it out
-    if (playing) {
-        awayTime = target === playing.holder ? 0 : awayTime + dt;
-        if (awayTime >= STOP_AFTER) { awayTime = 0; stopShell(); }
+        // looked away from the playing shell for long enough: ease it out
+        if (playing) {
+            awayTime = target === playing.holder ? 0 : awayTime + dt;
+            if (awayTime >= STOP_AFTER) { awayTime = 0; stopShell(); }
+        }
     }
 
     if (!audioCtx) return;
@@ -915,13 +839,16 @@ function updateShellAudio(dt, time) {
     for (const p of players) {
         // how loud the recording is right now (0–1); rise quickly, settle slowly
         const d = p.holder.userData;
+        if (p === playing && now - p.startedAt >= DISCOVER_AFTER) discover(p.holder);   // listened long enough
         const f = Math.floor((now - p.startedAt) * d.envRate);
         const loud = d.envelope[Math.min(d.envelope.length - 1, max(0, f))];
         p.level += (loud - p.level) * (loud > p.level ? 0.5 : 0.12);
         // the swelling itself runs on the graphics card (swellMaterial); just tell it how much
-        const swell = d.mesh.material.userData.swell;
-        swell.uAmount.value = REACT * p.level * fadeOf(p, now);   // eased in and out with the sound
-        swell.uTime.value = time;                                  // moves the gentle ripple (WOBBLE = how much)
+        for (const m of p.materials) {
+            const swell = m.userData.swell;
+            swell.uAmount.value = REACT * p.level * fadeOf(p, now);   // eased in and out with the sound
+            swell.uTime.value = time;                                  // moves the gentle ripple (WOBBLE = how much)
+        }
     }
 }
 
@@ -951,24 +878,26 @@ function putDown() {
 }
 
 addEventListener('mousedown', e => {
-    if (e.button !== 0 || !controls.isLocked || talking || held) return;
+    if (e.button !== 0 || !controls.isLocked || held) return;
     if (lookHit && lookHit.distance <= REACH) pickUp(lookHit.object.userData.holder);
 });
 addEventListener('mouseup', e => { if (e.button === 0 && held) putDown(); });
 
 function updateCarry() {
-    if (held && (!controls.isLocked || talking)) putDown();   // paused or talking: put it down
+    if (held && !controls.isLocked) putDown();   // paused: put it down
     if (held) {
         held.position.copy(HOLD_AT).applyQuaternion(camera.quaternion).add(camera.position);
         held.position.y = max(held.position.y, height(held.position.x, held.position.z) + 0.3 * held.userData.size);  // not into the sand
         held.quaternion.copy(camera.quaternion).multiply(heldTurn);
-    } else if (!lookingAtCube && lookHit && lookHit.distance <= REACH) {
-        prompt.textContent = 'Hold click to pick up';
-        prompt.style.display = 'block';
     }
-    if (lookingAtCube) prompt.textContent = 'Press E to talk';
+    // close to the chair and looking at it?
+    chairRay.setFromCamera(screenCentre, camera);
+    lookingAtChair = controls.isLocked && !menuState && !held && chairRay.intersectObject(chair).length > 0;
+    const canPick = !held && !lookingAtChair && !!lookHit && lookHit.distance <= REACH;
+    prompt.textContent = lookingAtChair ? 'Press E' : 'Hold click to pick up';
+    prompt.style.display = canPick || lookingAtChair ? 'block' : 'none';
     // bigger crosshair while it's on something you can use (or you're carrying a shell)
-    crosshair.classList.toggle('active', lookingAtCube || !!held || (!!lookHit && lookHit.distance <= REACH));
+    crosshair.classList.toggle('active', !!held || canPick || lookingAtChair);
 }
 
 // ---- BACKGROUND MUSIC -------------------------------------------------------
@@ -1015,25 +944,157 @@ function updateMusic(dt) {
     waterSound.volume += (waterTarget - waterSound.volume) * Math.min(1, dt * 1.5);
 }
 
+// ---- SHELLS FROM THE RECORDINGS ---------------------------------------------
+// Every .wav in SOUND_DIR becomes a shell on the beach when the page loads (they appear one by one
+// as each recording is analysed). The folder's contents come from the server's file listing
+// (Live Server shows one); if that doesn't work, the SOUND_FILES list below is used instead.
+const SOUND_DIR = './sound files copy/';
+const SOUND_FILES = [
+    "ahhh_almost_almost.wav",
+    "background_noise.wav",
+    "bus_beeping.wav",
+    "bus_boarding1.wav",
+    "bus_boarding2.wav",
+    "bus_squeaking_narration.wav",
+    "car_motor.wav",
+    "cfa_drip.wav",
+    "cfa_elevator.wav",
+    "cfa_noise.wav",
+    "cfa_walking.wav",
+    "loud_bus.wav",
+    "loud_julia_talk.wav",
+    "loud_phone_tap.wav",
+    "loud_road.wav",
+    "noise_small_screaming.wav",
+    "outside walk.wav",
+    "phone_octo.wav",
+    "reels_music.wav",
+    "roblox.wav",
+    "talking_sliding.wav",
+    "talking_typing.wav",
+    "typing.wav",
+    "walking_squishy.wav"
+];
+
+async function soundFileNames() {
+    try {
+        const res = await fetch(SOUND_DIR);
+        const page = new DOMParser().parseFromString(await res.text(), 'text/html');
+        const names = [...page.querySelectorAll('a[href]')]
+            .map(a => decodeURIComponent(a.getAttribute('href').split('/').filter(Boolean).pop() || ''))
+            .filter(name => /\.wav$/i.test(name));
+        if (names.length) return [...new Set(names)];
+    } catch {}
+    return SOUND_FILES;
+}
+
+async function loadShells() {
+    for (const name of await soundFileNames()) {
+        try {
+            const res = await fetch(SOUND_DIR + encodeURIComponent(name));
+            if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+            const file = new File([await res.blob()], name);
+            addShell(await extractFeatures(file), file);
+        } catch (err) {
+            console.warn("couldn't make a shell from", name, err);
+        }
+    }
+}
+loadShells();
+
+// ---- THE MENU (at the chair) -------------------------------------------------
+// Shells you've listened to for DISCOVER_AFTER seconds are "discovered". Press E at the chair: the view tilts
+// up into the sky, the mouse is freed, and the Discovered menu (menu.js) shows them in a carousel.
+// X or Esc tilts the view back down to the beach.
+const DISCOVER_AFTER = 5;   // seconds of listening to a shell before it counts as discovered
+const PAN_UP = .7;        // how far to look up for the menu (radians; 1.57 = straight up)
+const PAN_TIME = 1.7;       // seconds the tilt takes
+const chairRay = new THREE.Raycaster();
+chairRay.far = 4;           // how close you need to be to the chair
+let lookingAtChair = false;
+let menuState = null;       // null (walking), 'opening', 'open' or 'closing'
+let pan = null, pitchBefore = 0;
+const discovered = [];      // shells, in the order you finished listening to them
+const menu = new ShellMenu({ color: PEACH, onClose: closeMenu, onPick: menuPick, react: makeSwell, onMove: stopShell });   // turning the carousel fades the sound out
+
+// clicked a shell in the menu: play it there (it swells in the menu too), or stop it if it's playing
+function menuPick(holder, material) {
+    if (playing?.holder === holder) stopShell();
+    else playShell(holder, material);
+}
+const toast = document.getElementById('toast');
+
+// what a shell is called: your description from descriptions.js, or else its file name
+function shellName(holder) {
+    const file = holder.userData.file.name;
+    return DESCRIPTIONS[file]?.trim() || file.replace(/\.wav$/i, '');
+}
+
+function discover(holder) {
+    if (holder.userData.discovered) return;
+    holder.userData.discovered = true;
+    discovered.push(holder);
+    toast.textContent = 'Discovered: ' + shellName(holder);
+    toast.style.opacity = 1;
+    clearTimeout(discover.timer);
+    discover.timer = setTimeout(() => (toast.style.opacity = 0), 2500);
+}
+
+// tilt the view up or down to `to` (radians), keeping the way you face; then call done()
+function panTo(to, done) {
+    const from = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').x;
+    pan = { from, to, t: 0, done };
+}
+function updatePan(dt) {
+    if (!pan) return;
+    pan.t = Math.min(1, pan.t + dt / PAN_TIME);
+    const k = 1 - (1 - pan.t) ** 3;              // fast at the start, slowing down at the end
+    const e = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
+    e.x = pan.from + (pan.to - pan.from) * k;
+    camera.quaternion.setFromEuler(e);
+    if (pan.t === 1) { const done = pan.done; pan = null; done(); }
+}
+
+function openMenu() {
+    if (menuState) return;
+    menuState = 'opening';
+    stopShell();
+    pitchBefore = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ').x;
+    controls.unlock();                          // give the mouse back
+    panTo(PAN_UP, () => {
+        menuState = 'open';
+        menu.open(discovered.map(h => ({ geometry: h.userData.mesh.geometry, name: shellName(h), holder: h })));
+    });
+}
+
+function closeMenu() {
+    if (menuState !== 'open') return;
+    menu.close();
+    stopShell();
+    menuState = 'closing';
+    controls.lock();                            // back to walking (works from the X button; after Esc, click to carry on)
+    panTo(pitchBefore, () => (menuState = null));
+}
+
 // ---- LOOP ------------------------------------------------------------------
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
     const dt = Math.min(clock.getDelta(), 0.1);
     walk(dt);
     updateWater(clock.elapsedTime);
-    updateCube(clock.elapsedTime);
-    checkLook();
+    updateChair(clock.elapsedTime);
     updateShellAudio(dt, clock.elapsedTime);
     updateCarry();
     updateMusic(dt);
+    updatePan(dt);
     // Parallax: the sky slides a little against your walking, as if it were closer than infinitely far.
     // 0 = locked to you (no parallax), 1 = a real sphere 500 m away, higher = more movement.
     const SKY_PARALLAX = 4;
     sky.position.set(camera.position.x * (1 - SKY_PARALLAX), camera.position.y, camera.position.z * (1 - SKY_PARALLAX));
-    sky.rotation.y = clock.elapsedTime * 0.003;   // slow drift, like clouds moving (0 to turn off)
     updateSunDisc();
     if (painterly) painter.render(scene, camera);
     else renderer.render(scene, camera);
+    menu.update(dt);
 });
 
 addEventListener('resize', () => {
