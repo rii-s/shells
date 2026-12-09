@@ -60,16 +60,18 @@ const { sin, max, abs, hypot } = Math;
 const { smoothstep } = THREE.MathUtils;
 
 // ---- COLOURS ---------------------------------------------------------------
-const SKY_TOP   = new THREE.Color('#45b4ff');
-const HORIZON   = new THREE.Color('#e3f6ff');
-const DRY_SAND  = new THREE.Color('#ffc462');
-const WET_SAND  = new THREE.Color('#d08a4a');
-const GRASS     = new THREE.Color('#b5c93c');
-const SHRUB     = new THREE.Color('#5f9a36');
-const ROCK      = new THREE.Color('#a39282');
-const DEEP      = new THREE.Color('#2367c9');
-const SHALLOW   = new THREE.Color('#1fe6e0');
-const FOAM      = new THREE.Color('#ffffff');
+// Palette from the references: creamy off-white everywhere, painterly blue water, peachy orange accents
+const SKY_TOP   = new THREE.Color('#dfe7e8');   // cream with a hint of blue overhead
+const HORIZON   = new THREE.Color('#e3ddcc');   // cream (also the fog colour)
+const DRY_SAND  = new THREE.Color('#e5dac6');   // warm creamy off-white
+const WET_SAND  = new THREE.Color('#dcd7ca');   // cream, a touch darker where the water has been
+const GRASS     = new THREE.Color('#cfccbe');   // pale blue, like the light brush strokes
+const SHRUB     = new THREE.Color('#e2d9c8');   // a little deeper pale blue
+const ROCK      = new THREE.Color('#cfccbe');   // warm cream
+const DEEP      = new THREE.Color('#efe7d6');   // cyan-blue, close to the shallows
+const SHALLOW   = new THREE.Color('#4abcd9');   // bright cyan
+const FOAM      = new THREE.Color('#bfd9d5');   // cream foam
+const PEACH     = new THREE.Color('#f79463');   // creamy salmon / peach orange
 
 // ---- SHAPE OF THE COVE -----------------------------------------------------
 // The sea is toward +z. The ground is one height function, so the camera (and later the
@@ -79,11 +81,11 @@ const TIDE = 0.15;   // how far the water rises and falls on each wash
 
 // A horseshoe around an oval of sand, with a gap facing the sea: a low rocky bank right
 // next to the sand, a grassy shelf, then tall hills further back.
-const coveR = (x, z) => hypot(x / 18, (z + 4) / 14);                         // 1 at the edge of the sand
+const coveR = (x, z) => hypot(x / 25, (z + 4) / 20);                         // 1 at the edge of the sand
 function hills(x, z) {
     const r = coveR(x, z);
-    const mouth = smoothstep(z, 0, 6) * (1 - smoothstep(abs(x), 12, 22));   // opening toward the sea
-    const arms = 1 - smoothstep(z, 15, 35);                                  // headlands end out in the sea
+    const mouth = smoothstep(z, 0, 6) * (1 - smoothstep(abs(x), 17, 31));   // opening toward the sea
+    const arms = 1 - smoothstep(z, 20, 45);                                  // headlands end out in the sea
     const bank = smoothstep(r, 1, 1.25) * (2.5 + 0.8 * sin(x * 0.3 + z * 0.2));
     const far  = smoothstep(r, 1.8, 3) * (14 + 5 * sin(x * 0.09 + 1) * sin(z * 0.07 + 0.5) + 2 * sin(x * 0.23 + z * 0.19));
     return (bank + far) * (1 - mouth) * arms;
@@ -115,20 +117,20 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(HORIZON, 40, 150);
+scene.fog = new THREE.Fog(HORIZON, 40, 80);
 
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 1000);
 camera.position.set(0, height(0, -8) + 1.6, -8);
 camera.lookAt(0, 0, 30);
 
 // ---- LIGHT -----------------------------------------------------------------
-scene.add(new THREE.HemisphereLight(SKY_TOP, DRY_SAND, 2));
+scene.add(new THREE.HemisphereLight(SKY_TOP, DRY_SAND, 1.7));
 
-const sun = new THREE.DirectionalLight('#fff0d0', 2.8);
+const sun = new THREE.DirectionalLight('#fff8ee', 1.8);
 sun.position.set(-20, 50, 30);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, far: 150 });
+Object.assign(sun.shadow.camera, { left: -70, right: 70, top: 70, bottom: -70, far: 200 });
 scene.add(sun);
 
 // ---- SKY: a big sphere, blue at the top fading to pale at the horizon -------
@@ -145,7 +147,7 @@ scene.add(sky);
 
 // ---- GROUND: sand, rock faces and grassy tops in one mesh -------------------
 // 0.5 m between vertices: faceted like low poly, but fine enough for small shells.
-const groundGeo = new THREE.PlaneGeometry(120, 140, 240, 280).rotateX(-Math.PI / 2).translate(0, 0, 20);
+const groundGeo = new THREE.PlaneGeometry(170, 160, 340, 320).rotateX(-Math.PI / 2).translate(0, 0, 10);
 const groundPos = groundGeo.attributes.position;
 const groundColors = [];
 const wetLine = SEA + TIDE;   // highest point the water reaches
@@ -186,7 +188,7 @@ function scatter(geometry, color, count, place) {
 // A random spot where test(x, z) is true
 function findSpot(test) {
     for (let tries = 0; tries < 1000; tries++) {
-        const x = rand(-55, 55), z = rand(-48, 40);
+        const x = rand(-80, 80), z = rand(-68, 45);
         if (test(x, z)) return [x, z];
     }
     return [0, -40];
@@ -207,8 +209,8 @@ function placeRock(d, x, z, sx, sy, sz, sink) {
 }
 
 // Rocks making up the cove walls: wide, low ones on the bank by the sand, bigger ones on the far hills
-const cliffRocks = scatter(rockGeo, ROCK, 100, (d, i) => {
-    if (i < 50) {
+const cliffRocks = scatter(rockGeo, ROCK, 140, (d, i) => {
+    if (i < 70) {
         const [x, z] = findSpot(bankFace), s = rand(1.5, 3);
         placeRock(d, x, z, s * rand(1, 1.4), s * rand(0.6, 1), s * rand(1, 1.4), 0.3);
     } else {
@@ -220,7 +222,7 @@ const bigRocks = solid.slice();
 
 // Boulders along the foot of the cliffs, plus a few tall rocks standing in the water
 const STACKS = [[-13, 17, 1.8], [16, 21, 2.4], [-22, 30, 3], [8, 33, 1.5]];   // x, z, size
-scatter(rockGeo, ROCK, 60 + STACKS.length, (d, i) => {
+scatter(rockGeo, ROCK, 85 + STACKS.length, (d, i) => {
     if (i < STACKS.length) {
         const [x, z, s] = STACKS[i];
         placeRock(d, x, z, s, s * 1.3, s * 0.9, 0.3);
@@ -253,7 +255,7 @@ const plantSpot = i => {
 // Grass: thin 3-sided blades in clumps of 8
 const blade = new THREE.ConeGeometry(0.035, 0.55, 3).translate(0, 0.27, 0);
 let clump;
-scatter(blade, GRASS.clone().multiplyScalar(0.85), 700 * 8, (d, i) => {
+scatter(blade, GRASS.clone().multiplyScalar(0.85), 1000 * 8, (d, i) => {
     if (i % 8 === 0) clump = plantSpot(i / 8);
     d.position.set(clump.x + rand(-0.3, 0.3), clump.y - 0.05, clump.z + rand(-0.3, 0.3));
     d.rotation.set(rand(-0.35, 0.35), rand(0, 6.3), rand(-0.35, 0.35));
@@ -262,7 +264,7 @@ scatter(blade, GRASS.clone().multiplyScalar(0.85), 700 * 8, (d, i) => {
 
 // Shrubs: squashed low-poly balls
 const bush = new THREE.IcosahedronGeometry(0.7, 0);
-scatter(bush, SHRUB, 260, (d, i) => {
+scatter(bush, SHRUB, 360, (d, i) => {
     const p = plantSpot(i);
     const s = rand(0.6, 1.6);
     d.position.set(p.x, p.y + 0.1, p.z);
@@ -272,7 +274,7 @@ scatter(bush, SHRUB, 260, (d, i) => {
 
 // Big shrubs on the bank between the rocks, in clumps of 3, so the edge of the cove is part rock, part bush
 let bushClump;
-scatter(bush, SHRUB, 40 * 3, (d, i) => {
+scatter(bush, SHRUB, 56 * 3, (d, i) => {
     if (i % 3 === 0) bushClump = findSpot(bankFace);
     const x = bushClump[0] + rand(-1.2, 1.2), z = bushClump[1] + rand(-1.2, 1.2), s = rand(1.4, 2.6);
     d.position.set(x, height(x, z) - 0.2 * s, z);
@@ -284,7 +286,7 @@ scatter(bush, SHRUB, 40 * 3, (d, i) => {
 // ---- SEA -------------------------------------------------------------------
 // A flat-shaded plane whose vertices move every frame. The whole surface rises and falls,
 // so the waterline washes up and down the slope; it turns white where the water is shallow.
-const waterGeo = new THREE.PlaneGeometry(120, 100, 120, 100).rotateX(-Math.PI / 2).translate(0, 0, 40);
+const waterGeo = new THREE.PlaneGeometry(160, 100, 160, 100).rotateX(-Math.PI / 2).translate(0, 0, 40);
 const waterPos = waterGeo.attributes.position;
 const floor = [];   // ground height under each water vertex
 for (let i = 0; i < waterPos.count; i++) floor.push(height(waterPos.getX(i), waterPos.getZ(i)));
@@ -295,6 +297,7 @@ const water = new THREE.Mesh(waterGeo, new THREE.MeshPhongMaterial({
 }));
 scene.add(water);
 
+/**
 // Reflections: thin white streaks drawn on a canvas, laid over the water and drifting slowly.
 // They share the water's vertices; each vertex's alpha says how strongly they show there.
 function glintTexture() {
@@ -327,6 +330,7 @@ const glints = new THREE.Mesh(glintGeo, new THREE.MeshBasicMaterial({
 }));
 glints.renderOrder = 1;
 scene.add(glints);
+**/
 
 const c = new THREE.Color();
 function updateWater(t) {
@@ -342,13 +346,13 @@ function updateWater(t) {
         c.copy(SHALLOW).lerp(DEEP, smoothstep(depth, 0.3, 2.5));
         c.lerp(FOAM, 1 - smoothstep(depth, 0, 0.15));
         waterGeo.attributes.color.setXYZ(i, c.r, c.g, c.b);
-        glintGeo.attributes.color.setW(i, 0.8 * smoothstep(depth, 0.1, 0.8));   // no streaks right at the edge
+        // glintGeo.attributes.color.setW(i, 0.8 * smoothstep(depth, 0.1, 0.8));   // no streaks right at the edge
     }
-    glints.material.map.offset.set(t * 0.015, t * 0.03);          // drift
-    glints.material.opacity = 0.6 + 0.2 * sin(t * 2);              // shimmer
+    // glints.material.map.offset.set(t * 0.015, t * 0.03);          // drift
+    // glints.material.opacity = 0.6 + 0.2 * sin(t * 2);              // shimmer
     waterPos.needsUpdate = true;
     waterGeo.attributes.color.needsUpdate = true;
-    glintGeo.attributes.color.needsUpdate = true;
+    // glintGeo.attributes.color.needsUpdate = true;
 }
 
 // ---- WALKING ---------------------------------------------------------------
@@ -377,7 +381,7 @@ addEventListener('keyup', e => (keys[e.code] = false));
 
 const EYE = 1.6;
 // Stay on the sand: not up the cliffs, out to sea, or inside a rock
-const canStand = (x, z) => height(x, z) < 1.6 && z < 8 && solid.every(r => hypot(x - r.x, z - r.z) > r.r);
+const canStand = (x, z) => height(x, z) < 1.6 && z < 20 && solid.every(r => hypot(x - r.x, z - r.z) > r.r);
 function walk(dt) {
     const p = camera.position, oldX = p.x, oldZ = p.z;
     if (controls.isLocked) {
@@ -396,9 +400,9 @@ function walk(dt) {
 // ---- THE CUBE: a stand-in character floating in the water -------------------
 const cube = new THREE.Mesh(
     new THREE.BoxGeometry(0.8, 0.8, 0.8),
-    new THREE.MeshStandardMaterial({ color: '#ff8a65', flatShading: true })
+    new THREE.MeshStandardMaterial({ color: PEACH, flatShading: true })
 );
-cube.position.set(2, 0, 9);   // just past where you can wade to
+cube.position.set(2, 0, 13);   // just past where you can wade to
 cube.castShadow = true;
 scene.add(cube);
 
@@ -498,14 +502,14 @@ drop.addEventListener('drop', e => {
 });
 
 // ---- SHELLS ON THE BEACH ---------------------------------------------------
-const shellMaterial = new THREE.MeshStandardMaterial({ color: '#fff3e6', roughness: 0.6, side: THREE.DoubleSide });
+const shellMaterial = new THREE.MeshStandardMaterial({ color: PEACH, roughness: 0.7, side: THREE.DoubleSide });
 const shells = [];
 
 // A free spot anywhere on the sand, from the waterline up to the foot of the bank,
 // not on a rock, bush or another shell
 function shellSpot() {
     for (let tries = 0; tries < 300; tries++) {
-        const x = rand(-19, 19), z = rand(-19, 2);
+        const x = rand(-26, 26), z = rand(-26, 2);
         if (canStand(x, z) && height(x, z) < 1.4 && shells.every(s => hypot(x - s.position.x, z - s.position.z) > 1.5)) return [x, z];
     }
     return [rand(-4, 4), rand(-5, 0)];
