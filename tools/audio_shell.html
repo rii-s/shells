@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Shell</title>
+<script src="https://cdn.jsdelivr.net/npm/meyda@5.6.3/dist/web/meyda.min.js"></script>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; font: 14px system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid #ddd; }
+  header h1 { font-size: 16px; margin: 0; }
+  #status { color: #666; }
+  details { width: 100%; }
+  pre { margin: 6px 0 0; font-size: 12px; max-height: 30vh; overflow: auto; }
+  iframe { flex: 1; width: 100%; border: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Audio → Shell</h1>
+  <input type="file" id="file" accept="audio/*">
+  <span id="status">Pick an audio file. Everything runs locally in your browser.</span>
+  <details>
+    <summary>Features and shell parameters</summary>
+    <pre id="details"></pre>
+  </details>
+</header>
+<iframe id="shell" src="gen_shell.html"></iframe>
+
+<script type="module">
+// the analysis and mapping (sound -> shell parameters) are shared with the beach
+import { extractFeatures, featuresToShell } from '../src/shared/audio.js';
+
+// ---- PAGE ------------------------------------------------------------------
+const status = document.getElementById('status');
+
+// the shell page plays the recording when you click the shell. If it (re)loads after a file was picked,
+// it says 'shell-ready' and gets the recording again.
+let lastFile = null;
+const sendRecording = () => lastFile && document.getElementById('shell').contentWindow
+  .postMessage({ type: 'recording', file: lastFile }, location.origin === 'null' ? '*' : location.origin);
+window.addEventListener('message', e => { if (e.data?.type === 'shell-ready') sendRecording(); });
+
+document.getElementById('file').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    status.textContent = 'Analyzing…';
+    const features = await extractFeatures(file);
+    const { shell, type, like, qualities, scaled } = featuresToShell(features);
+
+    // send the parameters to gen_shell.html through its URL (it reads them in applyHash)
+    const hash = new URLSearchParams();
+    for (const key in shell) hash.set(key, shell[key].toFixed(2));
+    document.getElementById('shell').src = 'gen_shell.html#' + hash;
+    // hand the recording to the shell page too, so clicking the shell plays it
+    lastFile = file;
+    sendRecording();
+
+    const show = (label, obj) => label + ': ' + JSON.stringify(obj, (k, v) => (typeof v === 'number' ? +v.toFixed(3) : v), 2);
+    document.getElementById('details').textContent = [
+      show('features', features), show('features scaled 0–1', scaled),
+      show('qualities', qualities), show('shell', shell),
+    ].join('\n\n');
+    status.textContent = `${file.name}: ${type} shell (like ${like}).`;
+  } catch (err) {
+    status.textContent = 'Error: ' + err.message;
+  }
+});
+</script>
+</body>
+</html>

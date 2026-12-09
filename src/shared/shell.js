@@ -1,4 +1,4 @@
-// Builds a shell's geometry from the same parameters as gen_shell.html's sliders
+// Builds a shell's geometry from the same parameters as tools/gen_shell.html's sliders
 // (radius, Alpha, Beta, phi, mu, Omega, ea, eb, N, W1, W2, L, P; angles in degrees).
 // This is gen_shell.html's maths without the page around it, so other pages can make shells.
 import * as THREE from 'three';

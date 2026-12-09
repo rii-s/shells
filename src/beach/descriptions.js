@@ -1,6 +1,5 @@
-// Your description for each shell, shown when you discover it and in the Discovered menu.
-// Write between the quotes, keyed by the recording's file name in "sound files copy".
-// Leave one empty ('') to show the file name instead. New recordings can be added the same way.
+// Name of each audio file, manually update
+// if '' then defaults to file name
 export const DESCRIPTIONS = {
     "ahhh_almost_almost.wav":      'reels!',
     "background_noise.wav":        'air conditioning',

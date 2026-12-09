@@ -30,7 +30,7 @@ const css = `
 
 export class ShellMenu {
     // onPick(holder, material): the main shell was clicked. react(material): makes a material able to
-    // swell with the sound (from beach.html), so the shell here reacts while it plays.
+    // swell with the sound (swell.js), so the shell here reacts while it plays.
     // onMove(): the carousel was turned
     constructor({ color, onClose, onPick, react, onMove }) {
         this.onMove = onMove;

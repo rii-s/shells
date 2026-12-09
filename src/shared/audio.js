@@ -1,35 +1,8 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Audio Shell</title>
-<script src="https://cdn.jsdelivr.net/npm/meyda@5.6.3/dist/web/meyda.min.js"></script>
-<style>
-  html, body { height: 100%; margin: 0; }
-  body { display: flex; flex-direction: column; font: 14px system-ui, sans-serif; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid #ddd; }
-  header h1 { font-size: 16px; margin: 0; }
-  #status { color: #666; }
-  details { width: 100%; }
-  pre { margin: 6px 0 0; font-size: 12px; max-height: 30vh; overflow: auto; }
-  iframe { flex: 1; width: 100%; border: 0; }
-</style>
-</head>
-<body>
-<header>
-  <h1>Audio → Shell</h1>
-  <input type="file" id="file" accept="audio/*">
-  <span id="status">Pick an audio file. Everything runs locally in your browser.</span>
-  <details>
-    <summary>Features and shell parameters</summary>
-    <pre id="details"></pre>
-  </details>
-</header>
-<iframe id="shell" src="gen_shell.html"></iframe>
+// Sound file -> shell parameters: the analysis and mapping used by tools/audio_shell.html and the beach
+// (src/beach/shells.js). Needs Meyda loaded on the page first:
+// <script src="https://cdn.jsdelivr.net/npm/meyda@5.6.3/dist/web/meyda.min.js"></script>
 
-<script>
-// ---- AUDIO FEATURES (same analysis as index.html, plus 4 extras) -----------
+// ---- AUDIO FEATURES ---------------------------------------
 const FRAME = 1024;   // samples per analysis window. Must be a power of 2 for Meyda.
 const HOP   = 512;    // step between windows (50% overlap)
 
@@ -48,7 +21,7 @@ function toMono(buf) {
   return out;
 }
 
-async function extractFeatures(file) {
+export async function extractFeatures(file) {
   const ctx = new AudioContext();
   const audio = await ctx.decodeAudioData(await file.arrayBuffer());
   ctx.close();
@@ -111,7 +84,7 @@ async function extractFeatures(file) {
 //         in the "sound files copy" recordings, so those recordings use the whole range.
 // Step 2: combine features that move together into 4 qualities: heavy, spiky, hiss, flicker.
 // Step 3: the shell TYPE is the one whose prototype sound is nearest to these 4 qualities.
-// Step 4: place each parameter inside that type's range (taken from the gen_shell presets).
+// Step 4: place each parameter inside that type's range (taken from the tools/gen_shell.html presets).
 // Step 5: pick a bump style.
 // Edit the numbers here to change the mapping.
 const clamp01  = x => Math.min(1, Math.max(0, x));
@@ -143,7 +116,7 @@ const TYPES = {
            Alpha: [80, 88],   Beta: [3, 40],  phi: [20, 40],   mu: [0, 3],  Omega: [-2, 2],  size: [0.4, 0.6],   aspect: [0.65, 0.9] },
 };
 
-function featuresToShell(f) {
+export function featuresToShell(f) {
   // Step 1: 0–1 versions of each feature. Ranges were measured on all 24 recordings in "sound files copy"
   // (2026-12-08) using the 10th and 90th percentile instead of min and max, so a few extreme files
   // don't squash everyone else into the middle. Sounds beyond a range just count as 0 or 1.
@@ -216,43 +189,3 @@ function bumps(q, s, ea) {
   }
   return { N: 0, W1: 0, W2: 0, L: 0, P: 0 };   // calm, even sound = smooth shell
 }
-
-// ---- PAGE ------------------------------------------------------------------
-const status = document.getElementById('status');
-
-// the shell page plays the recording when you click the shell. If it (re)loads after a file was picked,
-// it says 'shell-ready' and gets the recording again.
-let lastFile = null;
-const sendRecording = () => lastFile && document.getElementById('shell').contentWindow
-  .postMessage({ type: 'recording', file: lastFile }, location.origin === 'null' ? '*' : location.origin);
-window.addEventListener('message', e => { if (e.data?.type === 'shell-ready') sendRecording(); });
-
-document.getElementById('file').addEventListener('change', async e => {
-  const file = e.target.files[0];
-  if (!file) return;
-  try {
-    status.textContent = 'Analyzing…';
-    const features = await extractFeatures(file);
-    const { shell, type, like, qualities, scaled } = featuresToShell(features);
-
-    // send the parameters to gen_shell.html through its URL (it reads them in applyHash)
-    const hash = new URLSearchParams();
-    for (const key in shell) hash.set(key, shell[key].toFixed(2));
-    document.getElementById('shell').src = 'gen_shell.html#' + hash;
-    // hand the recording to the shell page too, so clicking the shell plays it
-    lastFile = file;
-    sendRecording();
-
-    const show = (label, obj) => label + ': ' + JSON.stringify(obj, (k, v) => (typeof v === 'number' ? +v.toFixed(3) : v), 2);
-    document.getElementById('details').textContent = [
-      show('features', features), show('features scaled 0–1', scaled),
-      show('qualities', qualities), show('shell', shell),
-    ].join('\n\n');
-    status.textContent = `${file.name}: ${type} shell (like ${like}).`;
-  } catch (err) {
-    status.textContent = 'Error: ' + err.message;
-  }
-});
-</script>
-</body>
-</html>
